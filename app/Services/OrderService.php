@@ -15,7 +15,6 @@ use App\Models\OrderSubmission;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 
 class OrderService
 {
@@ -128,6 +127,7 @@ class OrderService
             'worker_id' => $worker->id,
             'note' => $note,
             'path' => $path,
+            'file_name' => $file->getClientOriginalName(),
             'mime' => $file->getMimeType(),
             'size' => $file->getSize(),
             'revision_number' => $revisionNumber,
@@ -166,15 +166,6 @@ class OrderService
         }
 
         return $actions;
-    }
-
-    public function submissionUrl(OrderSubmission $submission): ?string
-    {
-        if (! Storage::disk('local')->exists($submission->path)) {
-            return null;
-        }
-
-        return Storage::disk('local')->url($submission->path);
     }
 
     private function notifyCounterparty(Order $order, OrderStatus $to, User $actor): void

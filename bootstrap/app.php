@@ -19,6 +19,13 @@ return Application::configure(basePath: dirname(__DIR__))
         // dijadikan tujuan redirect. Tanpa ini, request tanpa header
         // "Accept: application/json" akan gagal karena route [login] tidak ada.
         $middleware->redirectGuestsTo(null);
+
+        // Saat diakses lewat tunnel (ngrok) atau shared hosting, aplikasi
+        // berada di belakang reverse proxy. Tanpa ini Laravel memakai IP dan
+        // skema koneksi proxy: rate limit jadi satu bucket bersama dan signed
+        // URL pada bukti hasil kerja memakai skema http sehingga tanda
+        // tangannya tidak valid.
+        $middleware->trustProxies(at: '*');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

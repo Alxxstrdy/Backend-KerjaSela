@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'worker_id',
     'note',
     'path',
+    'file_name',
     'mime',
     'size',
     'revision_number',

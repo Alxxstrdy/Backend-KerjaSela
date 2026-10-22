@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\V1\HomeController;
 use App\Http\Controllers\Api\V1\JobController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\OrderController;
+use App\Http\Controllers\Api\V1\OrderSubmissionController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use Illuminate\Support\Facades\Route;
 
@@ -36,7 +37,16 @@ Route::prefix('v1')->group(function (): void {
     |--------------------------------------------------------------------------
     */
     Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:6,1');
-    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:6,1');
+    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+
+    /*
+    |--------------------------------------------------------------------------
+    | Berkas bukti hasil kerja (signed URL, tanpa header Authorization)
+    |--------------------------------------------------------------------------
+    */
+    Route::get('/order-submissions/{submission}/file', [OrderSubmissionController::class, 'file'])
+        ->middleware(['signed', 'throttle:api'])
+        ->name('order-submissions.file');
 
     Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('/auth/me', [AuthController::class, 'me']);
