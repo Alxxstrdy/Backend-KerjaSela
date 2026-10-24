@@ -83,6 +83,11 @@ class Order extends Model
         return $this->hasMany(OrderStatusHistory::class)->latest();
     }
 
+    public function payments(): HasMany
+    {
+        return $this->hasMany(Payment::class)->latest('id');
+    }
+
     public function scopeForWorker(Builder $query, int $workerId): Builder
     {
         return $query->where('worker_id', $workerId);

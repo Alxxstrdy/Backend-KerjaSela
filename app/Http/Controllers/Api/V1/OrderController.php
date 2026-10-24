@@ -9,6 +9,7 @@ use App\Http\Resources\OrderResource;
 use App\Http\Resources\OrderSubmissionResource;
 use App\Models\Order;
 use App\Services\OrderService;
+use App\Services\PaymentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -16,7 +17,10 @@ use Illuminate\Support\Facades\DB;
 
 class OrderController extends Controller
 {
-    public function __construct(private readonly OrderService $orderService) {}
+    public function __construct(
+        private readonly OrderService $orderService,
+        private readonly PaymentService $paymentService,
+    ) {}
 
     /**
      * "History Task": daftar order otomatis mengikuti sisi yang sedang login.
@@ -84,11 +88,19 @@ class OrderController extends Controller
     {
         $this->authorize('pay', $order);
 
-        $order = $this->orderService->transition($order, OrderStatus::Paid, $request->user());
+        abort_unless(
+            (bool) config('payment.simulation'),
+            403,
+            'Pembayaran langsung dinonaktifkan. Gunakan endpoint pembayaran Midtrans.',
+        );
+
+        $this->paymentService->simulatePayment($order);
+
+        $order = $order->fresh()->load(['job', 'worker', 'employer']);
 
         return response()->json([
-            'message' => 'Pembayaran berhasil dikonfirmasi.',
-            'data' => (new OrderResource($order->load(['job', 'worker', 'employer'])))->toArray($request),
+            'message' => 'Pembayaran disimulasikan (mode lokal).',
+            'data' => (new OrderResource($order))->toArray($request),
         ]);
     }
 
