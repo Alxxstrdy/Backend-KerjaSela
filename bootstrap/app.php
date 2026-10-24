@@ -2,6 +2,7 @@
 
 use App\Exceptions\InsufficientJobSpotException;
 use App\Exceptions\InvalidOrderTransitionException;
+use App\Exceptions\PaymentException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -51,5 +52,16 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->json([
                 'message' => $e->getMessage(),
             ], 422);
+        });
+
+        $exceptions->render(function (PaymentException $e, Request $request) {
+            if (! $request->is('api/*')) {
+                return null;
+            }
+
+            return response()->json([
+                'message' => $e->getMessage(),
+                'errors' => $e->context === [] ? null : ['payment' => $e->context],
+            ], $e->status);
         });
     })->create();

@@ -6,9 +6,11 @@ use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\CityController;
 use App\Http\Controllers\Api\V1\HomeController;
 use App\Http\Controllers\Api\V1\JobController;
+use App\Http\Controllers\Api\V1\MidtransWebhookController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\OrderController;
 use App\Http\Controllers\Api\V1\OrderSubmissionController;
+use App\Http\Controllers\Api\V1\PaymentController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use Illuminate\Support\Facades\Route;
 
@@ -47,6 +49,15 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/order-submissions/{submission}/file', [OrderSubmissionController::class, 'file'])
         ->middleware(['signed', 'throttle:api'])
         ->name('order-submissions.file');
+
+    /*
+    |--------------------------------------------------------------------------
+    | Notifikasi pembayaran (dipanggil server Midtrans, tanpa auth)
+    |--------------------------------------------------------------------------
+    */
+    Route::post('/webhooks/midtrans', MidtransWebhookController::class)
+        ->middleware('throttle:60,1')
+        ->name('webhooks.midtrans');
 
     Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('/auth/me', [AuthController::class, 'me']);
@@ -91,6 +102,8 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/orders', [OrderController::class, 'index']);
         Route::get('/orders/{order}', [OrderController::class, 'show']);
         Route::post('/orders/{order}/start', [OrderController::class, 'start']);
+        Route::post('/orders/{order}/payment', [PaymentController::class, 'store']);
+        Route::get('/orders/{order}/payment', [PaymentController::class, 'show']);
         Route::post('/orders/{order}/pay', [OrderController::class, 'pay']);
         Route::post('/orders/{order}/submit', [OrderController::class, 'submit']);
         Route::get('/orders/{order}/submissions', [OrderController::class, 'submissions']);
