@@ -1,220 +1,259 @@
-# Laporan Perubahan Backend — Refactor Role-less FirstBusiness
+# Laporan Kondisi Saat Ini — Backend FirstBusiness (Role-less + Midtrans)
 
-**Tanggal:** 26 Oktober 2026  
-**Scope:** Backend Laravel di `/var/www/html/firstbusiness`  
-**Tujuan:** Menghapus konsep role akun “pencari task” dan “pemberi task”. Semua akun dapat memasang task sekaligus melamar task.
+**Tanggal:** 27 Oktober 2026  
+**Branch:** `change_2`  
+**Scope:** Backend Laravel 13 (API-only) di `C:\laragon3\www\firstbusiness`  
+**Tujuan:** Dokumentasi kondisi kode yang berjalan saat ini setelah migrasi ke struktur role-less dan integrasi Midtrans.
 
 ---
 
 ## 1. Ringkasan
 
-Backend diubah dari konsep **dua peran akun** menjadi **satu akun tanpa role**.
+Backend ini berkonsep **role-less**. Satu akun user bisa bebas menjadi pemberi kerja maupun pelamar kapan saja, tanpa pembatasan role saat registrasi.
 
-Semua akun sekarang dapat:
-
-- memasang task;
-- melamar task;
-- menjadi pemilik task pada suatu order;
-- menjadi pelamar/pekerja pada order lain.
-
-Peran teknis `worker_id` dan `employer_id` **tetap dipertahankan di tabel order** karena dibutuhkan untuk transaksi. Keduanya bukan lagi role level akun.
+- **Satu profil per user** — Digabung menjadi tabel `profiles` (relasi `1:1` ke `users`).
+- **Peran transaksi tetap ada** — `orders.worker_id` dan `orders.employer_id` tetap dipertahankan untuk menunjukkan siapa pelamar dan siapa pemberi kerja pada transaksi tersebut. Keduanya **bukan** role level akun.
+- **API-only** — Sebagian besar route berada di `routes/api.php` dengan prefix `api/v1`, dikonsumsi oleh 2 FE terpisah (React Native & PHP Web).
+- **Auth** — Menggunakan Laravel Sanctum (Personal Access Token).
+- **Pembayaran** — Sudah terintegrasi dengan Midtrans Snap + webhook.
 
 ---
 
-## 2. Perubahan Database
+## 2. Arsitektur & Konsep
 
-### 2.1 Tabel baru: `profiles`
+### 2.1 Konsep Role-less
 
-Satu baris per user, menggabungkan data profesional dan info perusahaan.
+Semua user bisa:
+- Memasang task (`JobPost`) sebagai employer untuk task tersebut
+- Melamar task (`JobApplication`) sebagai worker untuk task tersebut
+- Berperan sebagai `employer` di satu order, dan sebagai `worker` di order lain secara bersamaan
+- Memiliki data perusahaan di profilnya (opsional) tanpa harus "beralih role"
+
+Yang membedakan peran hanyalah **konteks relasi**: `employer_id`/`worker_id` di tabel `orders`.
+
+### 2.2 Tabel Utama
+
+| Tabel | Keterangan |
+| --- | --- |
+| `users` | Akun utama (auth, identitas dasar). |
+| `profiles` | Profil tunggal user (headline, bio, skills, kota, data perusahaan, rating, completed_jobs_count). PK = `user_id`. |
+| `cities` | Master kota. |
+| `categories` | Master kategori task. |
+| `job_posts` | Task/lowongan pekerjaan. Milik `employer_id` (users). |
+| `job_applications` | Lamaran worker ke job post. |
+| `orders` | Transaksi hasil lamaran diterima. Punya `worker_id`, `employer_id`, `job_id`, `application_id`. |
+| `order_submissions` | Bukti hasil kerja dari worker. |
+| `order_status_histories` | Riwayat perubahan status order. |
+| `notifications` | Notifikasi user. |
+| `payments` | Data pembayaran Midtrans. |
+| `payment_events` | Log event webhook Midtrans (untuk idempotent handling). |
+| `personal_access_tokens` | Token Sanctum. |
+
+---
+
+## 3. Struktur Database (Role-less)
+
+### 3.1 Tabel `profiles`
+
+Tabel ini menggabungkan data yang sebelumnya terpisah di `worker_profiles` dan `employer_profiles`.
 
 | Kolom | Tipe | Keterangan |
 | --- | --- | --- |
-| `user_id` | PK, FK ke `users` | Satu user = satu profil, cascade delete |
-| `headline` | string(150), nullable | Identitas profesional |
-| `bio` | text, nullable | Deskripsi diri |
+| `user_id` | PK, FK ke `users` (cascade delete) | 1 user = 1 profil |
+| `headline` | `string(150)`, nullable | Identitas profesional |
+| `bio` | `text`, nullable | Deskripsi diri |
 | `city_id` | FK ke `cities`, nullable | Kota |
-| `skills` | JSON, nullable | Daftar keahlian |
-| `completed_jobs_count` | unsigned int, default 0 | Jumlah order selesai |
-| `company_name` | string(150), nullable | Info perusahaan, opsional |
-| `company_description` | text, nullable | Deskripsi perusahaan |
-| `company_logo_path` | string, nullable | Logo |
-| `company_website` | string(255), nullable | Website |
-| `rating_avg` | decimal(3,2), default 0 | Rating |
-| `rating_count` | unsigned int, default 0 | Jumlah ulasan |
-| `is_active` | boolean, default true | Status profil |
-| `created_at`, `updated_at` | timestamp | — |
+| `skills` | `json`, nullable | Daftar keahlian (array) |
+| `completed_jobs_count` | `unsignedInteger`, default 0 | Jumlah order yang selesai |
+| `company_name` | `string(150)`, nullable | Nama perusahaan (opsional untuk semua akun) |
+| `company_description` | `text`, nullable | Deskripsi perusahaan |
+| `company_logo_path` | `string`, nullable | Path logo perusahaan |
+| `company_website` | `string(255)`, nullable | Website perusahaan |
+| `rating_avg` | `decimal(3,2)`, default 0.00 | Rata-rata rating |
+| `rating_count` | `unsignedInteger`, default 0 | Jumlah review |
+| `is_active` | `boolean`, default true | Status profil |
+| `created_at`, `updated_at` | `timestamp` | Waktu dibuat/update |
 
-Migration:
+### 3.2 Migrasi Role-less (Branch `change_2`)
 
-- `2026_10_26_000001_create_profiles_table.php`
-- `2026_10_26_000002_drop_role_profile_tables.php`
+Migrasi yang berjalan di branch ini:
 
-### 2.2 Migrasi data lama
+| Migration | Status | Keterangan |
+| --- | --- | --- |
+| `2026_10_27_010648_create_profiles_table.php` | Ran | Membuat tabel `profiles` tunggal. |
+| `2026_10_27_010650_migrate_role_profiles_to_single_profile.php` | Ran | Memigrasi data dari `worker_profiles` & `employer_profiles` ke `profiles` (dengan fallback data kosong jika ada). |
+| `2026_10_27_010649_drop_role_profile_tables.php` | Ran | Menghapus tabel `worker_profiles` & `employer_profiles`. |
 
-Data dari `worker_profiles` dan `employer_profiles` digabung ke `profiles`:
-
-- `headline`, `bio`, `skills`, `completed_jobs_count` → dari `worker_profiles`;
-- `company_name`, `company_description`, `company_website`, `company_logo_path` → dari `employer_profiles`;
-- `city_id` → kota worker, fallback kota employer;
-- `rating_avg` dan `rating_count` → rating worker, fallback rating employer;
-- `created_at` → timestamp worker/employer, fallback waktu migrasi.
-
-Hasil migrasi:
-
-- **16 user → 16 profil**;
-- **5 akun memiliki info perusahaan**.
-
-### 2.3 Tabel yang dihapus
-
-- `worker_profiles`
-- `employer_profiles`
-
-Migration lama `create_worker_profiles_table` dan `create_employer_profiles_table` **tetap ada di repo** untuk kebutuhan riwayat. Saat `php artisan migrate`, kedua tabel dibuat lalu langsung di-drop oleh migration `000002`. Tabel finalnya sudah tidak ada.
-
-### 2.4 Data lama tetap utuh
-
-| Data | Jumlah |
-| --- | ---: |
-| Users | 16 |
-| Profiles | 16 |
-| Task | 30 |
-| Lamaran | 114 |
-| Order | 10 |
-| Notifikasi | 9 |
-| Tabel role lama | sudah tidak ada |
-
-Tidak dilakukan reset seed.
+Migration lama `2026_10_21_131303_create_worker_profiles_table` dan `2026_10_21_131305_create_employer_profiles_table` tetap ada di history untuk kebutuhan riwayat, namun tabelnya sudah di-drop.
 
 ---
 
-## 3. Perubahan Model dan Relasi
+## 4. Model & Relasi
 
-### 3.1 Model baru
+### 4.1 Model Utama
 
-`App\Models\Profile`
+| Model | Keterangan |
+| --- | --- |
+| `App\Models\User` | `hasOne(Profile::class)`. Relasi transaksi: `jobPosts()` (employer), `applications()` (worker), `ordersAsWorker()`, `ordersAsEmployer()`, `notifications()`. Menggunakan `HasApiTokens`, `HasFactory`, `Notifiable`, `SoftDeletes`. |
+| `App\Models\Profile` | PK `user_id`, `incrementing = false`. Casts: `skills` -> `array`, `completed_jobs_count` -> `int`, `rating_avg` -> `decimal:2`, `rating_count` -> `int`, `is_active` -> `bool`. Relasi `user()` dan `city()`. |
+| `App\Models\City` | `hasMany(Profile::class)`. |
+| `App\Models\JobPost` | Task/lowongan. Relasi `employer()` (User), `category()`, `city()`, `applications()`, `orders()`. Selalu di-load bersama `employer.profile`. |
+| `App\Models\JobApplication` | Lamaran. Relasi `job()`, `worker()` (User dengan `profile`). |
+| `App\Models\Order` | Transaksi. Relasi `job()`, `application()`, `worker()`, `employer()`, `submissions()`, `statusHistories()`, `payment()`. |
+| `App\Models\Payment` / `PaymentEvent` | Data & log pembayaran Midtrans. |
+| `App\Models\Notification` | Notifikasi user. |
 
-- Primary key: `user_id`;
-- `incrementing = false`;
-- cast `skills` ke array;
-- cast rating/count ke angka dan `is_active` ke boolean;
-- relasi `user()` dan `city()`.
+### 4.2 File Lama yang Dihapus
 
-### 3.2 Model diubah
-
-`App\Models\User`
-
-- `profile(): HasOne`;
-- relasi transaksi tetap: `jobPosts()`, `applications()`, `ordersAsWorker()`, `ordersAsEmployer()`, `notifications()`.
-
-`App\Models\City`
-
-- `profiles(): HasMany`.
-
-### 3.3 Model dan class yang dihapus
-
-- `WorkerProfile`
-- `EmployerProfile`
-- `WorkerProfileResource`
-- `EmployerProfileResource`
-- `WorkerProfileFactory`
-- `EmployerProfileFactory`
+Model, resource, dan factory untuk pola role-based sudah dibersihkan:
+- `App\Models\WorkerProfile`, `App\Models\EmployerProfile`
+- `App\Http\Resources\WorkerProfileResource`, `App\Http\Resources\EmployerProfileResource`
+- `database/factories\WorkerProfileFactory`, `database/factories\EmployerProfileFactory`
 
 ---
 
-## 4. Perubahan Kontrak API
+## 5. Routing API (v1)
 
-Tidak ada endpoint yang dihapus. Total tetap **37 route** di `/api/v1`.
+Semua route berada di `routes/api.php` dengan prefix `api/v1`. Total route saat ini **37** (berdasarkan kondisi branch `change_2`).
 
-### 4.1 Register
+### 5.1 Publik (tanpa auth)
 
-`POST /api/v1/auth/register`
+| Method | Endpoint | Controller | Keterangan |
+| --- | --- | --- | --- |
+| `GET` | `/home` | `HomeController@index` | Beranda (kategori, latest jobs, stats). Stats menggunakan `total_users` & `total_companies`. |
+| `GET` | `/categories` | `CategoryController@index` | Master kategori |
+| `GET` | `/cities` | `CityController@index` | Master kota |
+| `GET` | `/jobs` | `JobController@index` | List task publik |
+| `GET` | `/jobs/{slug}` | `JobController@show` | Detail task |
+| `GET` | `/profiles/{username}` | `ProfileController@publicProfile` | Profil publik user aktif |
+| `POST` | `/auth/register` | `AuthController@register` | Registrasi (throttle 6,1) |
+| `POST` | `/auth/login` | `AuthController@login` | Login (throttle 10,1) |
+| `GET` | `/order-submissions/{submission}/file` | `OrderSubmissionController@file` | Unduh bukti hasil kerja via signed URL (tanpa Authorization) |
+| `POST` | `/webhooks/midtrans` | `MidtransWebhookController` | Webhook Midtrans **tanpa auth**, throttle 60,1, wajib verifikasi signature |
 
-Tidak lagi menerima `role` atau `company_name`.
+### 5.2 Terproteksi (auth:sanctum)
 
-Field yang diterima:
+| Method | Endpoint | Controller | Keterangan |
+| --- | --- | --- | --- |
+| `GET` | `/auth/me` | `AuthController@me` | User saat ini + `profile` |
+| `POST` | `/auth/logout` | `AuthController@logout` | Logout |
+| `GET` | `/profile` | `ProfileController@show` | Profil pribadi |
+| `PUT` | `/profile` | `ProfileController@update` | Update profil (payload `profile.*`) |
+| `PUT` | `/profile/password` | `ProfileController@updatePassword` | Ganti password |
+| `POST` | `/jobs` | `JobController@store` | Buat task |
+| `GET` | `/my/jobs` | `JobController@myJobs` | Task milik saya |
+| `PATCH` | `/jobs/{job}` | `JobController@update` | Update task |
+| `DELETE` | `/jobs/{job}` | `JobController@destroy` | Hapus task |
+| `POST` | `/jobs/{job}/publish` | `JobController@publish` | Publish task |
+| `POST` | `/jobs/{job}/applications` | `ApplicationController@store` | Lamar task |
+| `GET` | `/my/applications` | `ApplicationController@myApplications` | Lamaran saya |
+| `GET` | `/jobs/{job}/applications` | `ApplicationController@index` | Daftar pelamar ke task saya |
+| `POST` | `/applications/{application}/accept` | `ApplicationController@accept` | Terima lamaran |
+| `POST` | `/applications/{application}/reject` | `ApplicationController@reject` | Tolak lamaran |
+| `GET` | `/orders` | `OrderController@index` | List order saya (bisa sebagai worker/employer) |
+| `GET` | `/orders/{order}` | `OrderController@show` | Detail order |
+| `POST` | `/orders/{order}/start` | `OrderController@start` | Mulai pengerjaan |
+| `POST` | `/orders/{order}/payment` | `PaymentController@store` | Buat/init pembayaran |
+| `GET` | `/orders/{order}/payment` | `PaymentController@show` | Cek status pembayaran |
+| `POST` | `/orders/{order}/pay` | `OrderController@pay` | Alternatif endpoint pembayaran |
+| `POST` | `/orders/{order}/submit` | `OrderController@submit` | Submit hasil kerja |
+| `GET` | `/orders/{order}/submissions` | `OrderController@submissions` | List submission order |
+| `POST` | `/orders/{order}/approve` | `OrderController@approve` | Approve hasil kerja |
+| `POST` | `/orders/{order}/cancel` | `OrderController@cancel` | Batalkan order |
+| `GET` | `/notifications` | `NotificationController@index` | List notifikasi |
+| `POST` | `/notifications/{notification}/read` | `NotificationController@read` | Tandai dibaca |
+
+---
+
+## 6. Kontrak API (Role-less)
+
+### 6.1 Register
+
+`POST /api/v1/auth/register` — **Tanpa field `role`.**
 
 ```json
 {
-  "name": "Nama",
+  "name": "Nama Lengkap",
   "username": "username",
   "email": "email@contoh.com",
-  "password": "password",
-  "phone": "0812...",
-  "headline": "Opsional",
-  "city_id": 6
+  "password": "password123",
+  "phone": "081234567890",
+  "headline": "Deskripsi singkat (opsional)",
+  "city_id": 1
 }
 ```
 
-Backend selalu membuat satu baris `profiles` untuk user baru.
+Saat register, `AuthController` akan **otomatis membuat** row `Profile` kosong untuk user tersebut.
 
-### 4.2 Bentuk respons user
+### 6.2 Respons User
 
-`user.worker_profile` dan `user.employer_profile` **hilang**, diganti satu objek `user.profile`.
+`UserResource` sekarang **menggantikan** `user.worker_profile` dan `user.employer_profile` dengan **satu objek `user.profile`**. Semua relasi user di load dengan pola role-less.
 
-Contoh respons `GET /api/v1/profiles/siti_rahayu`:
+Contoh respons publik/login/me:
 
 ```json
 {
   "data": {
-    "id": 2,
+    "id": 1,
     "name": "Siti Rahayu",
     "username": "siti_rahayu",
+    "email": "siti@firstbusiness.test",
+    "phone": "081234567892",
+    "avatar_path": null,
+    "is_active": true,
     "profile": {
-      "headline": "UI/UX Designer & Frontend Developer...",
-      "bio": "...",
-      "skills": ["UI/UX Design", "Web Development", "Figma", "React"],
-      "rating": {
-        "average": 4.9,
-        "count": 37
+      "headline": "UI/UX Designer & Frontend Developer",
+      "bio": "4 tahun pengalaman di produk digital.",
+      "skills": ["UI/UX Design", "Web Development", "Figma", "React", "Tailwind CSS"],
+      "city": {
+        "id": 3,
+        "name": "Bandung"
       },
-      "completed_jobs_count": 21,
+      "rating": {
+        "average": 4.90,
+        "count": 10
+      },
+      "completed_jobs_count": 5,
       "is_active": true,
       "company": {
         "name": null,
         "description": null,
         "website": null,
         "logo_path": null
-      },
-      "city": {
-        "id": 6,
-        "name": "Bandung"
       }
     }
   }
 }
 ```
 
-### 4.3 Update profil
+### 6.3 Update Profil
 
-`PUT /api/v1/profile`
-
-Payload berubah dari `worker` / `employer` menjadi satu objek `profile`:
+`PUT /api/v1/profile` — Menggunakan payload **`profile.*`**.
 
 ```json
 {
-  "name": "Nama",
-  "username": "username",
-  "email": "email@contoh.com",
-  "phone": "0812...",
+  "name": "Nama Baru",
+  "username": "username_baru",
+  "email": "baru@contoh.com",
+  "phone": "081234567890",
   "profile": {
-    "headline": "UI/UX Designer",
-    "bio": "Deskripsi...",
-    "city_id": 6,
-    "skills": ["Figma", "React"],
-    "company_name": "Studio Rani",
-    "company_description": "Deskripsi perusahaan",
-    "company_website": "https://contoh.com"
+    "headline": "Fullstack Developer",
+    "bio": "Fokus Laravel & Vue",
+    "city_id": 1,
+    "skills": ["Laravel", "Vue.js", "MySQL"],
+    "company_name": "Studio Kreatif",
+    "company_description": "Agensi digital",
+    "company_logo_path": null,
+    "company_website": "https://studio-kreatif.test"
   }
 }
 ```
 
-Info perusahaan bersifat opsional untuk semua akun.
+Semua field `profile.*` bersifat fleksibel. Data perusahaan **opsional** untuk seluruh akun.
 
-### 4.4 Statistik home
+### 6.4 Statistik Home
 
-`GET /api/v1/home`
-
-Key berubah:
+`GET /api/v1/home` menggunakan key yang sudah disesuaikan dengan pola role-less:
 
 | Sebelum | Sesudah |
 | --- | --- |
@@ -225,163 +264,129 @@ Contoh respons saat ini:
 
 ```json
 {
-  "total_jobs": 28,
-  "total_users": 16,
-  "total_companies": 5,
-  "completed_orders": 2
+  "data": {
+    "total_jobs": 0,
+    "total_users": 5,
+    "total_companies": 1,
+    "completed_orders": 0,
+    "categories": [...],
+    "latest_jobs": [...]
+  }
 }
 ```
 
-### 4.5 Endpoint yang terpengaruh bentuk respons
-
-- `POST /auth/register`
-- `POST /auth/login`
-- `GET /auth/me`
-- `GET /profile`
-- `PUT /profile`
-- `GET /profiles/{username}`
-- `GET /home`
-- `GET /jobs`
-- `GET /jobs/{slug}`
-- `GET /my/jobs`
-- `GET /my/applications`
-- `GET /jobs/{job}/applications`
-- `GET /orders`
-- `GET /orders/{order}`
-
-Semua relasi user sekarang memakai `profile`, bukan `worker_profile` atau `employer_profile`.
+*(Jumlah bisa berubah tergantung data yang ada di database.)*
 
 ---
 
-## 5. Perubahan Controller
+## 7. Integrasi Midtrans
 
-| File | Perubahan |
+Sudah terintegrasi di branch `change_2` dengan arsitektur terpisah agar mudah dikembangkan.
+
+### 7.1 Struktur Kode
+
+| File/Folder | Keterangan |
 | --- | --- |
-| `AuthController` | Register selalu membuat `Profile`; login/me eager-load `profile.city` |
-| `ProfileController` | Show/update/public profile memakai satu `profile`; update memakai payload `profile` |
-| `HomeController` | Statistik memakai `total_users` dan `total_companies` |
-| `JobController` | Eager-load `employer.profile`; reload relasi setelah increment views |
-| `ApplicationController` | Eager-load `worker.profile` dan `job.employer.profile` |
-| `OrderController` | Eager-load `worker.profile`, `employer.profile`, dan `statusHistories.actor.profile` |
+| `app/Services/Payments/PaymentGatewayContract.php` | Interface untuk gateway pembayaran. |
+| `app/Services/Payments/MidtransGateway.php` | Implementasi Midtrans Snap. |
+| `app/Services/PaymentService.php` | Service layer untuk orchestrasi pembayaran. |
+| `app/Http/Controllers/Api/V1/PaymentController.php` | Endpoint inisialisasi & cek pembayaran (`/orders/{order}/payment`). |
+| `app/Http/Controllers/Api/V1/MidtransWebhookController.php` | Handler webhook Midtrans (tanpa auth). |
+| `app/Http/Controllers/Api/V1/OrderController.php` | Memiliki method `pay()` sebagai jalur pembayaran order. |
+| `config/payment.php` | Konfigurasi pembayaran (aktifkan mode simulasi/local). |
+| `config/services.php` | Konfigurasi kredensial Midtrans. |
 
-Validasi:
+### 7.2 Tabel Pembayaran
 
-- `RegisterRequest`: tanpa `role` dan `company_name`;
-- `UpdateProfileRequest`: validasi `profile.*` dan `profile.company_*`.
+| Tabel | Keterangan |
+| --- | --- |
+| `payments` | Menyimpan transaksi pembayaran (order_id, amount, status, snap_token/url, midtrans_order_id, dll). |
+| `payment_events` | Mencatat payload webhook Midtrans untuk audit & penanganan idempotent. |
 
----
+### 7.3 Alur Pembayaran
 
-## 6. Seeder, Factory, dan Test
-
-- `ProfileFactory` baru, memiliki state `company()` untuk profil dengan info perusahaan;
-- `DemoSeeder` memakai `Profile`, bukan dua model profil lama;
-- `AuthTest` diperbarui, termasuk test `test_register_always_creates_a_single_profile_without_a_role`;
-- `ModelRelationshipTest` diperbarui untuk relasi `user.profile`, `profile.user`, dan `city.profiles`.
-
----
-
-## 7. Verifikasi yang Sudah Dilakukan
-
-- `php -l` untuk seluruh file PHP yang berubah: lulus;
-- `php artisan route:list --path=api/v1`: **37 route**;
-- uji API langsung terhadap backend + MySQL nyata: **44/44 pemeriksaan lulus**;
-  - register tanpa role;
-  - register otomatis membuat satu profil;
-  - update profil memakai payload `profile`;
-  - profil publik;
-  - akun demo pekerja dapat membuat task;
-  - akun demo perusahaan dapat melamar task;
-  - terima/tolak lamaran;
-  - hapus task;
-- data uji dibersihkan setelah pengujian;
-- migrasi sudah dijalankan dan data lama tetap ada.
-
-**Belum dijalankan:** PHPUnit backend, karena ekstensi `pdo_sqlite` tidak terpasang dan user MySQL tidak memiliki izin membuat database test.
+1. User yang terlibat di `orders` (biasanya pihak employer/pemesan) memulai pembayaran lewat endpoint terproteksi (`POST /orders/{order}/payment` atau `POST /orders/{order}/pay`).
+2. `PaymentService` + `MidtransGateway` menghasilkan token/url Snap Midtrans (atau respons simulasi jika `PAYMENT_SIMULATION=true`).
+3. Midtrans mengirim notifikasi ke `POST /api/v1/webhooks/midtrans` **tanpa middleware auth**.
+4. `MidtransWebhookController` melakukan **verifikasi signature** Midtrans, mencatat ke `payment_events`, lalu mengupdate status `payments` dan `orders` secara idempotent.
+5. FE bisa mengecek status pembayaran via `GET /orders/{order}/payment`.
 
 ---
 
-## 8. Dampak bagi Frontend
+## 8. Eager Loading & Resource
 
-Ganti semua akses:
+Untuk menjaga konsistensi respons FE:
 
-```ts
-user.worker_profile
-user.employer_profile
-```
-
-menjadi:
-
-```ts
-user.profile
-```
-
-Sesuaikan field berikut:
-
-```ts
-profile.company.name
-profile.company.description
-profile.company.website
-profile.headline
-profile.bio
-profile.skills
-profile.rating.average
-profile.rating.count
-profile.completed_jobs_count
-profile.city
-```
-
-Payload update profil juga harus memakai objek `profile`, bukan `worker` atau `employer`.
+| Sumber | Eager Load | Keterangan |
+| --- | --- | --- |
+| `AuthController` (`me`) | `profile.city` | User saat ini |
+| `ProfileController` (`show/publicProfile`/`update`) | `profile.city` | Profil user |
+| `HomeController` | `latestJobs.employer.profile` (kontekstual) | Beranda |
+| `JobController` | `employer.profile` | List/detail/my jobs |
+| `ApplicationController` | `worker.profile`, `job.emporter.profile` (variasi) | Lamaran |
+| `OrderController` | `worker.profile`, `employer.profile`, `statusHistories.actor.profile`, `job`, `application`, `submissions` | Order & riwayat aksi |
+| `UserResource` | `whenLoaded('profile')` | Membungkus profil lewat `ProfileResource` |
+| `ProfileResource` | Menampilkan `headline`, `bio`, `skills`, `city`, `rating`, `completed_jobs_count`, `company` (object terpisah) | Format profil tunggal |
 
 ---
 
-## 9. Catatan Deploy
+## 9. Kondisi Database Saat Ini
 
-1. Backup database terlebih dahulu.
-2. Jalankan `php artisan migrate`.
-3. Pastikan migration `2026_10_26_000001` dan `2026_10_26_000002` berstatus `Ran`.
-4. Jangan rollback migration `000002` tanpa backup. Method `down()` hanya membuat ulang tabel kosong dan **tidak mengembalikan data lama**.
-5. `worker_id` dan `employer_id` di tabel `orders` sengaja dipertahankan untuk peran transaksi.
-6. Di level akun tidak ada lagi role.
-7. Nama relasi `ordersAsWorker` dan `ordersAsEmployer` tetap ada karena menunjukkan posisi transaksi, bukan role akun.
-8. Respons `GET /profiles/{username}` masih mengirim `email` dan `phone` seperti sebelumnya. Ini bukan bagian dari refactor role-less, tetapi perlu diketahui bila ingin menambah privasi profil publik.
+Setelah `migrate:fresh --seed --force` terakhir:
+
+| Tabel | Jumlah | Keterangan |
+| --- | --- | --- |
+| `users` | 5 | Data dummy minimal |
+| `profiles` | 5 | 1:1 ke `users`, sesuai struktur role-less |
+| `cities` | Ada (dari `CitySeeder`) | Master kota |
+| `categories` | Ada (dida
+`CategorySeeder`) | Master kategori |
+| `job_posts` | 0 | Belum ada task dummy (disederhanain) |
+| `job_applications` | 0 | Belum ada lamaran |
+| `orders` | 0 | Belum ada order |
+| `payments` | 0 | Belum ada pembayaran |
+| `notifications` | 0 | Belupada notifikasi |
+
+### Akun Dummy (untuk testing)
+
+Semua akun diverifikasi (`email_verified_at` = now), aktif (`is_active` = true), password sama: **`password123`**
+
+| Nama | Username | Email | Tipe | Keterangan |
+| --- | --- | --- | ---env | --- |
+| `Admin FirstBusiness` | `admin` | `admin@firstbusiness.test` | General | Profil umum |
+| `Budi Santoso` | `budi_santoso` | `budi@firstbusiness.test` | Employer-like | Ada `company_name` `PT Maju Bersama Digital` |
+| `Siti Rahayu` | `siti_rahayu` | `siti@firstbusiness.test` | Worker-like | Ada `skills` UI/UX & Frontend |
+| `Andi Wijaya` | `andiji_wijaya` | `andi@firstbusiness.test` | Worker-like | Ada `skills` Laravel & Vue |
+| `Dewi Lestari` | `dewi_lestari` | `dewi@firstbusiness.test` | Worker-like | Ada `skills` Content & SEO |
+
+> `DemoSeeder` saat ini **sudah disederhanain**. Sebelumnya bikin banyak task/lamaran/order, sekarang cuma bikin 5 akun + profilnya biar gampang dipakai buat testing login/registrasi/profile.
 
 ---
 
-## 10. Status Git
+## 10. Catatan Penting
 
-Perubahan backend belum di-commit. Karena baseline repo backend masih berupa skeleton Laravel, status Git mencampur pembangunan backend awal dengan refactor role-less.
+- **Jangan kembali ke pola role-based.** Gunakan `user->profile`, bukan `workerProfile`/`employerProfile`.
+- **Peran transaksi beda dari role akun.** Tetap pakai `orders.worker_id` & `orders.employer_id`.
+- **FE harus pakai `user.profile`.** Semua respon user yang melibatkan profil wajib konsisten dengan `UserResource`.
+- **Webhook Midtrans jangan ditambah auth middleware.** Wajib verifikasi signature.
+- **Signed URL untuk file submission** pakai middleware `signed` + `throttle:api`.
+- **Data perusahaan opsional** untuk semua akun (bisa dipakai siapa aja).
+- **Laravel Boost** sudah terinstall dengan MCP `laravel-boost` di `opencode.json`.
+- **Jangan commit/push tanpa konfirmasi** sesuai aturan project. 
 
-File yang spesifik untuk refactor ini:
+---
 
-```text
-database/migrations/2026_10_26_000001_create_profiles_table.php
-database/migrations/2026_10_26_000002_drop_role_profile_tables.php
-app/Models/Profile.php
-app/Models/User.php
-app/Models/City.php
-app/Http/Resources/ProfileResource.php
-app/Http/Resources/UserResource.php
-app/Http/Requests/Api/V1/RegisterRequest.php
-app/Http/Requests/Api/V1/UpdateProfileRequest.php
-app/Http/Controllers/Api/V1/AuthController.php
-app/Http/Controllers/Api/V1/ProfileController.php
-app/Http/Controllers/Api/V1/HomeController.php
-app/Http/Controllers/Api/V1/JobController.php
-app/Http/Controllers/Api/V1/ApplicationController.php
-app/Http/Controllers/Api/V1/OrderController.php
-database/factories/ProfileFactory.php
-database/seeders/DemoSeeder.php
-tests/Feature/Api/V1/AuthTest.php
-tests/Feature/ModelRelationshipTest.php
-```
+## 11. Referensi File Kunci
 
-File lama yang dihapus:
-
-```text
-app/Models/WorkerProfile.php
-app/Models/EmployerProfile.php
-app/Http/Resources/WorkerProfileResource.php
-app/Http/Resources/EmployerProfileResource.php
-database/factories/WorkerProfileFactory.php
-database/factories/EmployerProfileFactory.php
-```
+| File | Keterangan |
+| --- | --- |
+| `routes/api.php` | Definisi seluruh route API v1 |
+| `app/Models/User.php`, `app/Models/Profile.php`, `app/Models/City.php` | Model & relasi role-less |
+| `app/Http/Resources/UserResource.php`, `app/Http/Resources/ProfileResource.php` | Resource respons |
+| `app/Http/Requests/Api/V1/RegisterRequest.php`, `app/Http/Requests/Api/V1/UpdateProfileRequest.php` | Validasi |
+| `app/Http/Controllers/Api/V1/AuthController.php`, `ProfileController.php`, `HomeController.php`, `JobController.php`, `ApplicationController.php`, `OrderController.php`, `PaymentController.php`, `MidtransWebhookController.php` | Controller utama |
+| `app/Services/PaymentService.php`, `app/Services/Payments/*` | Abstraksi pembayaran Midtrans |
+| `database/migrations/*profiles*` | Migrasi role-less |
+| `database/seeders/DatabaseSeeder.php`, `database/seeders/DemoSeeder.php`, `database/seeders/CitySeeder.php`, `database/seeders/CategorySeeder.php` | Seeder |
+| `config/payment.php`, `config/services.php` | Konfigurasi Midtrans |
+| `boost.json` | Konfigurasi Laravel Boost (saat ini cuma `opencode`) |
