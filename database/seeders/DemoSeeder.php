@@ -7,7 +7,7 @@ use App\Enums\JobStatus;
 use App\Enums\OrderStatus;
 use App\Models\Category;
 use App\Models\City;
-use App\Models\EmployerProfile;
+
 use App\Models\JobApplication;
 use App\Models\JobPost;
 use App\Models\Notification;
@@ -15,7 +15,7 @@ use App\Models\Order;
 use App\Models\OrderStatusHistory;
 use App\Models\OrderSubmission;
 use App\Models\User;
-use App\Models\WorkerProfile;
+use App\\Models\\Profile;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Str;
 
@@ -51,7 +51,7 @@ class DemoSeeder extends Seeder
 
         $extraEmployers = collect(range(1, 4))->map(function (int $index) use ($cities) {
             $user = User::factory()->create();
-            $employerProfile = EmployerProfile::factory()->create([
+            Profile::factory()->create([
                 'user_id' => $user->id,
                 'city_id' => $cities->random()->id,
             ]);
@@ -61,7 +61,7 @@ class DemoSeeder extends Seeder
 
         $extraWorkers = collect(range(1, 9))->map(function (int $index) use ($cities) {
             $user = User::factory()->create();
-            WorkerProfile::factory()->create([
+            Profile::factory()->create([
                 'user_id' => $user->id,
                 'city_id' => $cities->random()->id,
             ]);
@@ -220,7 +220,7 @@ class DemoSeeder extends Seeder
             ],
         );
 
-        EmployerProfile::updateOrCreate(
+        Profile::updateOrCreate(
             ['user_id' => $user->id],
             [
                 'company_name' => $company,
@@ -255,7 +255,7 @@ class DemoSeeder extends Seeder
             ],
         );
 
-        WorkerProfile::updateOrCreate(
+        Profile::updateOrCreate(
             ['user_id' => $user->id],
             [
                 'headline' => $headline,

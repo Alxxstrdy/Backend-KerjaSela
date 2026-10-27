@@ -6,9 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\UpdatePasswordRequest;
 use App\Http\Requests\Api\V1\UpdateProfileRequest;
 use App\Http\Resources\UserResource;
-use App\Models\EmployerProfile;
+use App\Models\Profile;
 use App\Models\User;
-use App\Models\WorkerProfile;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -16,11 +15,11 @@ use Illuminate\Support\Facades\Hash;
 class ProfileController extends Controller
 {
     /**
-     * Data diri + dua sisi profil (pencari kerja & pemberi kerja).
+     * Data diri + profil tunggal.
      */
     public function show(Request $request): JsonResponse
     {
-        $user = $request->user()->load(['workerProfile.city', 'employerProfile.city']);
+        $user = $request->user()->load(['profile.city']);
 
         return response()->json([
             'data' => (new UserResource($user))->toArray($request),
@@ -28,7 +27,7 @@ class ProfileController extends Controller
     }
 
     /**
-     * Perbarui data diri dan/atau kedua sisi profil.
+     * Perbarui data diri dan profil tunggal.
      */
     public function update(UpdateProfileRequest $request): JsonResponse
     {
@@ -53,22 +52,48 @@ class ProfileController extends Controller
 
         $user->save();
 
-        if (isset($data['worker'])) {
-            $workerProfile = WorkerProfile::firstOrCreate(['user_id' => $user->id]);
-            $workerProfile->fill($data['worker']);
-            $workerProfile->save();
+        if (isset($data['profile'])) {
+            $profile = $user->profile()->firstOrNew();
+            $profile->user_id = $user->id;
+
+            $profileData = $data['profile'];
+
+            if (isset($profileData['headline'])) {
+                $profile->headline = $profileData['headline'];
+            }
+            if (array_key_exists('bio', $profileData)) {
+                $profile->bio = $profileData['bio'];
+            }
+            if (array_key_exists('city_id', $profileData)) {
+                $profile->city_id = $profileData['city_id'];
+            }
+            if (isset($profileData['skills']) && is_array($profileData['skills'])) {
+                $profile->skills = array_values(array_filter($profileData['skills']));
+            }
+            if (array_key_exists('company_name', $profileData)) {
+                $profile->company_name = $profileData['company_name'];
+            }
+            if (array_key_exists('company_description', $profileData)) {
+                $profile->company_description = $profileData['company_description'];
+            }
+            if (array_key_exists('company_website', $profileData)) {
+                $profile->company_website = $profileData['company_website'];
+            }
+            if (array_key_exists('company_logo_path', $profileData)) {
+                $profile->company_logo_path = $profileData['company_logo_path'];
+            }
+
+            if (! $profile->exists) {
+                $profile->completed_jobs_count = 0;
+                $profile->rating_avg = 0.00;
+                $profile->rating_count = 0;
+                $profile->is_active = true;
+            }
+
+            $profile->save();
         }
 
-        if (isset($data['employer'])) {
-            $employerProfile = EmployerProfile::firstOrCreate(
-                ['user_id' => $user->id],
-                ['company_name' => $data['name'] ?? 'Perusahaan Saya'],
-            );
-            $employerProfile->fill($data['employer']);
-            $employerProfile->save();
-        }
-
-        $user->load(['workerProfile.city', 'employerProfile.city']);
+        $user->load(['profile.city']);
 
         return response()->json([
             'message' => 'Profil berhasil diperbarui.',
@@ -92,16 +117,18 @@ class ProfileController extends Controller
     }
 
     /**
-     * Profil publik yang dilihat prospective pemberi kerja atau pekerja.
+     * Profil publik berdasarkan username.
      */
     public function publicProfile(Request $request, string $username): JsonResponse
     {
         $user = User::where('username', $username)
-            ->with(['workerProfile.city', 'employerProfile.city'])
+            ->where('is_active', true)
+            ->with(['profile.city'])
             ->firstOrFail();
 
         return response()->json([
             'data' => (new UserResource($user))->toArray($request),
         ]);
     }
+}
 }

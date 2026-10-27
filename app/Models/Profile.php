@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-use Database\Factories\WorkerProfileFactory;
+use Database\Factories\ProfileFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -14,35 +14,24 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'bio',
     'city_id',
     'skills',
+    'completed_jobs_count',
+    'company_name',
+    'company_description',
+    'company_logo_path',
+    'company_website',
     'rating_avg',
     'rating_count',
-    'completed_jobs_count',
     'is_active',
 ])]
-class WorkerProfile extends Model
+class Profile extends Model
 {
-    /** @use HasFactory<WorkerProfileFactory> */
+    /** @use HasFactory<ProfileFactory> */
     use HasFactory;
 
-    /**
-     * The primary key for the model.
-     *
-     * @var string
-     */
-    protected $primaryKey = 'user_id';
-
-    /**
-     * Indicates if the IDs are auto-incrementing.
-     *
-     * @var bool
-     */
     public $incrementing = false;
 
-    /**
-     * The "type" of the primary key ID.
-     *
-     * @var string
-     */
+    protected $primaryKey = 'user_id';
+
     protected $keyType = 'int';
 
     /**
@@ -54,7 +43,9 @@ class WorkerProfile extends Model
     {
         return [
             'skills' => 'array',
+            'completed_jobs_count' => 'integer',
             'rating_avg' => 'decimal:2',
+            'rating_count' => 'integer',
             'is_active' => 'boolean',
         ];
     }

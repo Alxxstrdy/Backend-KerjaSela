@@ -26,8 +26,7 @@ class UserResource extends JsonResource
             'phone' => $this->phone,
             'avatar_path' => $this->avatar_path,
             'is_active' => (bool) $this->is_active,
-            'worker_profile' => $this->whenLoaded('workerProfile', fn ($profile) => new WorkerProfileResource($profile)),
-            'employer_profile' => $this->whenLoaded('employerProfile', fn ($profile) => new EmployerProfileResource($profile)),
+            'profile' => $this->whenLoaded('profile', fn ($profile) => new ProfileResource($profile->loadMissing('city'))),
             'created_at' => $this->created_at?->toIso8601String(),
         ];
     }

@@ -2,15 +2,14 @@
 
 namespace App\Http\Resources;
 
-use App\Models\City;
-use App\Models\WorkerProfile;
+use App\Models\Profile;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
- * @mixin WorkerProfile
+ * @mixin Profile
  */
-class WorkerProfileResource extends JsonResource
+class ProfileResource extends JsonResource
 {
     /**
      * Transform the resource into an array.
@@ -29,7 +28,16 @@ class WorkerProfileResource extends JsonResource
             ],
             'completed_jobs_count' => (int) $this->completed_jobs_count,
             'is_active' => (bool) $this->is_active,
-            'city' => $this->whenLoaded('city', fn (City $city) => new CityResource($city)),
+            'company' => [
+                'name' => $this->company_name,
+                'description' => $this->company_description,
+                'website' => $this->company_website,
+                'logo_path' => $this->company_logo_path,
+            ],
+            'city' => $this->whenLoaded('city', fn ($city) => [
+                'id' => $city->id,
+                'name' => $city->name,
+            ]),
         ];
     }
 }

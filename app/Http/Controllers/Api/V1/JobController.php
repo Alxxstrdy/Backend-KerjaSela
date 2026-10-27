@@ -21,7 +21,7 @@ class JobController extends Controller
     public function index(Request $request): AnonymousResourceCollection
     {
         $query = JobPost::published()
-            ->with(['category', 'city', 'employer.employerProfile'])
+            ->with(['category', 'city', 'employer.profile'])
             ->withCount('applications');
 
         $query->search($request->query('q'));
@@ -78,7 +78,7 @@ class JobController extends Controller
         $job = JobPost::published()
             ->where('slug', $slug)
             ->when(ctype_digit($slug), fn ($query) => $query->orWhere('id', (int) $slug))
-            ->with(['category', 'city', 'employer.employerProfile'])
+            ->with(['category', 'city', 'employer.profile'])
             ->firstOrFail();
 
         $job->increment('views_count');
