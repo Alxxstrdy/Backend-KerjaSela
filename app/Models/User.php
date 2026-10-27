@@ -35,14 +35,9 @@ class User extends Authenticatable
         ];
     }
 
-    public function workerProfile(): HasOne
+    public function profile(): HasOne
     {
-        return $this->hasOne(WorkerProfile::class);
-    }
-
-    public function employerProfile(): HasOne
-    {
-        return $this->hasOne(EmployerProfile::class);
+        return $this->hasOne(Profile::class);
     }
 
     public function jobPosts(): HasMany

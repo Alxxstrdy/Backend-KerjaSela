@@ -43,18 +43,16 @@ class UpdateProfileRequest extends FormRequest
             ],
             'phone' => ['sometimes', 'nullable', 'string', 'max:30'],
 
-            'worker' => ['sometimes', 'array'],
-            'worker.headline' => ['nullable', 'string', 'max:150'],
-            'worker.bio' => ['nullable', 'string', 'max:5000'],
-            'worker.city_id' => ['nullable', 'integer', 'exists:cities,id'],
-            'worker.skills' => ['nullable', 'array', 'max:30'],
-            'worker.skills.*' => ['string', 'max:60'],
-
-            'employer' => ['sometimes', 'array'],
-            'employer.company_name' => ['nullable', 'string', 'max:150'],
-            'employer.description' => ['nullable', 'string', 'max:5000'],
-            'employer.website' => ['nullable', 'url', 'max:255'],
-            'employer.city_id' => ['nullable', 'integer', 'exists:cities,id'],
+            'profile' => ['sometimes', 'array'],
+            'profile.headline' => ['sometimes', 'nullable', 'string', 'max:150'],
+            'profile.bio' => ['sometimes', 'nullable', 'string', 'max:1000'],
+            'profile.city_id' => ['sometimes', 'nullable', 'integer', 'exists:cities,id'],
+            'profile.skills' => ['sometimes', 'nullable', 'array'],
+            'profile.skills.*' => ['string', 'max:50'],
+            'profile.company_name' => ['sometimes', 'nullable', 'string', 'max:150'],
+            'profile.company_description' => ['sometimes', 'nullable', 'string', 'max:2000'],
+            'profile.company_website' => ['sometimes', 'nullable', 'url', 'max:255'],
+            'profile.company_logo_path' => ['sometimes', 'nullable', 'string', 'max:255'],
         ];
     }
 }

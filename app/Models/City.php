@@ -14,14 +14,9 @@ class City extends Model
     /** @use HasFactory<CityFactory> */
     use HasFactory;
 
-    public function workerProfiles(): HasMany
+    public function profiles(): HasMany
     {
-        return $this->hasMany(WorkerProfile::class);
-    }
-
-    public function employerProfiles(): HasMany
-    {
-        return $this->hasMany(EmployerProfile::class);
+        return $this->hasMany(Profile::class);
     }
 
     public function jobPosts(): HasMany

@@ -78,7 +78,7 @@ class ApplicationController extends Controller
     public function myApplications(Request $request): AnonymousResourceCollection
     {
         $applications = JobApplication::where('worker_id', $request->user()->id)
-            ->with(['job.category', 'job.city', 'job.employer.employerProfile'])
+            ->with(['job.category', 'job.city', 'job.employer.profile'])
             ->latest('applied_at')
             ->paginate(min(max((int) $request->query('per_page', 12), 1), 50))
             ->withQueryString();
@@ -94,7 +94,7 @@ class ApplicationController extends Controller
         $this->authorize('viewApplications', $job);
 
         $applications = JobApplication::where('job_id', $job->id)
-            ->with(['worker.workerProfile'])
+            ->with(['worker.profile'])
             ->latest('applied_at')
             ->paginate(min(max((int) $request->query('per_page', 12), 1), 50))
             ->withQueryString();

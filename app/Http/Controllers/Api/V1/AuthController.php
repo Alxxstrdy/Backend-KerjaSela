@@ -6,52 +6,54 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\LoginRequest;
 use App\Http\Requests\Api\V1\RegisterRequest;
 use App\Http\Resources\UserResource;
-use App\Models\EmployerProfile;
+use App\Models\Profile;
 use App\Models\User;
-use App\Models\WorkerProfile;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
     /**
-     * Daftarkan akun baru. Satu akun dapat memiliki dua sisi sekaligus
-     * (pencari kerja & pemberi kerja) lewat payload role.
+     * Daftarkan akun baru (satu akun tanpa role).
      */
     public function register(RegisterRequest $request): JsonResponse
     {
         $data = $request->validated();
 
-        $user = User::create([
-            'name' => $data['name'],
-            'username' => $data['username'],
-            'email' => $data['email'],
-            'password' => $data['password'],
-            'phone' => $data['phone'] ?? null,
-            'email_verified_at' => now(),
-            'is_active' => true,
-        ]);
+        $user = DB::transaction(function () use ($data): User {
+            $user = User::create([
+                'name' => $data['name'],
+                'username' => $data['username'],
+                'email' => $data['email'],
+                'password' => $data['password'],
+                'phone' => $data['phone'] ?? null,
+                'email_verified_at' => now(),
+                'is_active' => true,
+            ]);
 
-        if (($data['role'] ?? null) === 'worker') {
-            WorkerProfile::create([
+            Profile::create([
                 'user_id' => $user->id,
                 'headline' => $data['headline'] ?? null,
+                'bio' => null,
                 'city_id' => $data['city_id'] ?? null,
-                'skills' => [],
+                'skills' => $data['skills'] ?? null,
+                'completed_jobs_count' => 0,
+                'company_name' => $data['company_name'] ?? null,
+                'company_description' => $data['company_description'] ?? null,
+                'company_logo_path' => $data['company_logo_path'] ?? null,
+                'company_website' => $data['company_website'] ?? null,
+                'rating_avg' => 0.00,
+                'rating_count' => 0,
+                'is_active' => true,
             ]);
-        }
 
-        if (($data['role'] ?? null) === 'employer') {
-            EmployerProfile::create([
-                'user_id' => $user->id,
-                'company_name' => $data['company_name'],
-                'city_id' => $data['city_id'] ?? null,
-            ]);
-        }
+            return $user;
+        });
 
-        $user->load(['workerProfile.city', 'employerProfile.city']);
+        $user->load(['profile.city']);
 
         return response()->json([
             'token' => $user->createToken('api')->plainTextToken,
@@ -81,7 +83,7 @@ class AuthController extends Controller
         }
 
         $user->update(['last_login_at' => now()]);
-        $user->load(['workerProfile.city', 'employerProfile.city']);
+        $user->load(['profile.city']);
 
         return response()->json([
             'token' => $user->createToken('api')->plainTextToken,
@@ -100,11 +102,11 @@ class AuthController extends Controller
     }
 
     /**
-     * Data akun yang sedang login beserta kedua sisi profilnya.
+     * Data akun yang sedang login.
      */
     public function me(Request $request): JsonResponse
     {
-        $user = $request->user()->load(['workerProfile.city', 'employerProfile.city']);
+        $user = $request->user()->load(['profile.city']);
 
         return response()->json([
             'data' => (new UserResource($user))->toArray($request),
