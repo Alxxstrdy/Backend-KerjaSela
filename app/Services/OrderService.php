@@ -15,9 +15,14 @@ use App\Models\OrderSubmission;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use App\Services\WalletService;
 
 class OrderService
 {
+    public function __construct(protected WalletService $walletService)
+    {
+    }
+
     /**
      * Buat order dari lamaran yang diterima dan kunci satu spot pada task.
      */
@@ -107,6 +112,31 @@ class OrderService
                 'actor_id' => $actor->id,
                 'note' => $note,
             ]);
+
+            if ($target === OrderStatus::Completed && $current !== OrderStatus::Completed) {
+                $locked->loadMissing('job');
+                try {
+                    if (! $this->walletService->hasOrderCredit($locked->id)) {
+                        $amountToWorker = max(0, (int) $locked->agreed_price - (int) $locked->platform_fee);
+                        $this->walletService->creditForOrder(
+                            $locked->worker_id,
+                            $locked->id,
+                            $amountToWorker,
+                            'Pendapatan dari order #'.$locked->id.' - '.$locked->job->title,
+                            ['order_id' => $locked->id, 'agreed_price' => $locked->agreed_price, 'platform_fee' => $locked->platform_fee],
+                        );
+                        $this->notify(
+                            $locked->worker_id,
+                            'order',
+                            'Dana masuk ke dompet',
+                            'Dana Rp'.number_format($amountToWorker, 0, ',', '.').' masuk ke dompet kamu dari order #'.$locked->id.'.',
+                            ['order_id' => $locked->id, 'type' => 'wallet_credit'],
+                        );
+                    }
+                } catch (\Throwable $e) {
+                    // Jangan gagalkan approve jika kredit dompet gagal; log bisa ditambah nanti
+                }
+            }
 
             $this->notifyCounterparty($locked, $target, $actor);
 
