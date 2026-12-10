@@ -73,6 +73,17 @@ return [
             'replace_placeholders' => true,
         ],
 
+        /*
+         * Channel khusus untuk debugging upload foto profil.
+         * Dipantau dengan: tail -f storage/logs/profile-upload.log
+         */
+        'profile_upload' => [
+            'driver' => 'single',
+            'path' => storage_path('logs/profile-upload.log'),
+            'level' => env('LOG_LEVEL', 'debug'),
+            'replace_placeholders' => true,
+        ],
+
         'monthly' => [
             'driver' => 'monthly',
             'path' => storage_path('logs/laravel.log'),

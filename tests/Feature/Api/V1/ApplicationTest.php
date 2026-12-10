@@ -3,8 +3,10 @@
 namespace Tests\Feature\Api\V1;
 
 use App\Enums\JobApplicationStatus;
+use App\Models\City;
 use App\Models\JobApplication;
 use App\Models\JobPost;
+use App\Models\Profile;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\Feature\Api\V1\Concerns\AuthenticatesWithApiToken;
@@ -15,9 +17,22 @@ class ApplicationTest extends TestCase
     use AuthenticatesWithApiToken;
     use RefreshDatabase;
 
+    private function completeWorker(): User
+    {
+        $worker = User::factory()->create(['avatar_path' => 'avatars/test-avatar.png']);
+        $city = City::factory()->create();
+
+        Profile::factory()->create([
+            'user_id' => $worker->id,
+            'city_id' => $city->id,
+        ]);
+
+        return $worker;
+    }
+
     public function test_worker_can_apply_to_published_job(): void
     {
-        $worker = User::factory()->create();
+        $worker = $this->completeWorker();
         $job = JobPost::factory()->create();
 
         $response = $this->withApiToken($worker)
@@ -41,9 +56,26 @@ class ApplicationTest extends TestCase
         ]);
     }
 
+    public function test_incomplete_profile_worker_is_asked_to_complete_profile(): void
+    {
+        $worker = User::factory()->create(['avatar_path' => null]);
+        $job = JobPost::factory()->create();
+
+        $response = $this->withApiToken($worker)
+            ->postJson('/api/v1/jobs/'.$job->id.'/applications', []);
+
+        $response->assertStatus(422)
+            ->assertJsonPath('missing_profile', ['Foto profil', 'Lokasi domisili']);
+
+        $this->assertDatabaseMissing('job_applications', [
+            'job_id' => $job->id,
+            'worker_id' => $worker->id,
+        ]);
+    }
+
     public function test_worker_cannot_apply_twice_to_same_job(): void
     {
-        $worker = User::factory()->create();
+        $worker = $this->completeWorker();
         $job = JobPost::factory()->create();
 
         JobApplication::factory()->create(['job_id' => $job->id, 'worker_id' => $worker->id]);

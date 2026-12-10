@@ -4,13 +4,16 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\JobApplicationStatus;
 use App\Enums\JobStatus;
+use App\Enums\OrderStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StoreApplicationRequest;
 use App\Http\Resources\JobApplicationResource;
 use App\Models\JobApplication;
 use App\Models\JobPost;
 use App\Models\Notification;
+use App\Models\User;
 use App\Services\OrderService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -37,6 +40,15 @@ class ApplicationController extends Controller
 
         if (! $job->is_spot_available) {
             return response()->json(['message' => 'Kuota task sudah penuh.'], 422);
+        }
+
+        $missingProfile = $this->missingApplicationProfile($user);
+
+        if ($missingProfile !== []) {
+            return response()->json([
+                'message' => 'Lengkapi profil wajib sebelum melamar: '.implode(', ', $missingProfile).'.',
+                'missing_profile' => $missingProfile,
+            ], 422);
         }
 
         $existing = JobApplication::where('job_id', $job->id)
@@ -73,17 +85,113 @@ class ApplicationController extends Controller
     }
 
     /**
-     * Daftar lamaran yang dikirim oleh pekerja ("Request Saya").
+     * Daftar lamaran yang dikirim oleh pekerja ("Saya Kerjakan").
+     *
+     * Mendukung pencarian pada judul/deskripsi task dan nama client, serta
+     * filter tahap pekerjaan, kategori, budget, rentang waktu, dan urutan.
+     * Tahap pekerjaan dipetakan dari status lamaran dan status order yang
+     * benar-benar dipakai sistem (tidak ada status rekaan).
      */
     public function myApplications(Request $request): AnonymousResourceCollection
     {
-        $applications = JobApplication::where('worker_id', $request->user()->id)
-            ->with(['job.category', 'job.city', 'job.employer.profile'])
-            ->latest('applied_at')
+        $query = JobApplication::where('worker_id', $request->user()->id)
+            ->with(['job.category', 'job.city', 'job.employer.profile', 'order', 'order.latestPayment']);
+
+        if ($request->filled('q')) {
+            $like = '%'.str_replace(['%', '_'], ['\%', '\_'], (string) $request->query('q')).'%';
+
+            $query->where(function (Builder $outer) use ($like): void {
+                $outer->whereHas('job', function (Builder $job) use ($like): void {
+                    $job->where('title', 'like', $like)
+                        ->orWhere('description', 'like', $like)
+                        ->orWhere('address', 'like', $like)
+                        ->orWhereHas('city', fn (Builder $city) => $city->where('name', 'like', $like));
+                })->orWhereHas('job.employer', function (Builder $employer) use ($like): void {
+                    $employer->where('name', 'like', $like)
+                        ->orWhereHas('profile', fn (Builder $profile) => $profile->where('company_name', 'like', $like));
+                });
+            });
+        }
+
+        $this->applyApplicationStage($query, $request->query('stage'));
+
+        if ($request->filled('category')) {
+            $category = $request->query('category');
+
+            $query->whereHas('job.category', function (Builder $sub) use ($category): void {
+                $sub->where('slug', $category)
+                    ->orWhereHas('parent', fn (Builder $parent) => $parent->where('slug', $category));
+            });
+        }
+
+        if ($request->filled('budget_min')) {
+            $query->whereHas('job', fn (Builder $job) => $job->where('budget_max', '>=', (int) $request->query('budget_min')));
+        }
+
+        if ($request->filled('budget_max')) {
+            $query->whereHas('job', fn (Builder $job) => $job->where('budget_min', '<=', (int) $request->query('budget_max')));
+        }
+
+        $days = $this->periodDays($request->query('period'));
+
+        if ($days !== null) {
+            $query->where('applied_at', '>=', now()->subDays($days));
+        }
+
+        $budgetSub = JobPost::select('budget_max')->whereColumn('job_posts.id', 'job_applications.job_id');
+
+        match ($request->query('sort', 'latest')) {
+            'oldest' => $query->oldest('applied_at'),
+            'budget_asc' => $query->orderBy(JobPost::select('budget_min')->whereColumn('job_posts.id', 'job_applications.job_id')),
+            'budget_desc' => $query->orderByDesc($budgetSub),
+            'deadline' => $query->orderBy(JobPost::select('deadline_at')->whereColumn('job_posts.id', 'job_applications.job_id')),
+            default => $query->latest('applied_at'),
+        };
+
+        $applications = $query
             ->paginate(min(max((int) $request->query('per_page', 12), 1), 50))
             ->withQueryString();
 
         return JobApplicationResource::collection($applications);
+    }
+
+    /**
+     * Petakan filter tahap ke status lamaran/order yang nyata.
+     */
+    private function applyApplicationStage(Builder $query, ?string $stage): void
+    {
+        if (blank($stage) || $stage === 'all') {
+            return;
+        }
+
+        match ($stage) {
+            'waiting' => $query->where(function (Builder $inner): void {
+                $inner->where('status', JobApplicationStatus::Pending)
+                    ->orWhereHas('order', fn (Builder $order) => $order->whereIn('status', [OrderStatus::Created, OrderStatus::Paid]));
+            }),
+            'working' => $query->whereHas('order', fn (Builder $order) => $order->where('status', OrderStatus::InProgress)),
+            'review' => $query->whereHas('order', fn (Builder $order) => $order->where('status', OrderStatus::Submitted)),
+            'done' => $query->whereHas('order', fn (Builder $order) => $order->where('status', OrderStatus::Completed)),
+            'rejected' => $query->where('status', JobApplicationStatus::Rejected),
+            'cancelled' => $query->where(function (Builder $inner): void {
+                $inner->where('status', JobApplicationStatus::Withdrawn)
+                    ->orWhereHas('order', fn (Builder $order) => $order->where('status', OrderStatus::Cancelled));
+            }),
+            default => null,
+        };
+    }
+
+    /**
+     * Ubah periode filter ("7d", "30d", "90d") menjadi jumlah hari.
+     */
+    private function periodDays(mixed $period): ?int
+    {
+        return match ($period) {
+            '7d' => 7,
+            '30d' => 30,
+            '90d' => 90,
+            default => null,
+        };
     }
 
     /**
@@ -152,5 +260,32 @@ class ApplicationController extends Controller
             'message' => 'Lamaran ditolak.',
             'data' => (new JobApplicationResource($application->fresh()->load('worker')))->toArray($request),
         ]);
+    }
+
+    /**
+     * Syarat wajib melamar. Pengalaman dan portofolio sengaja tidak termasuk
+     * agar pengguna baru tetap bisa melamar.
+     *
+     * @return array<int, string>
+     */
+    private function missingApplicationProfile(User $user): array
+    {
+        $user->loadMissing('profile');
+        $missing = [];
+
+        if (blank(trim((string) $user->name))) {
+            $missing[] = 'Nama lengkap';
+        }
+        if (blank($user->avatar_path)) {
+            $missing[] = 'Foto profil';
+        }
+        if (blank(trim((string) $user->phone))) {
+            $missing[] = 'Nomor HP';
+        }
+        if (! $user->profile?->city_id) {
+            $missing[] = 'Lokasi domisili';
+        }
+
+        return $missing;
     }
 }

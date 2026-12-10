@@ -13,9 +13,16 @@ class DemoSeeder extends Seeder
 {
     public function run(): void
     {
+        if (app()->environment('production')) {
+            $this->command?->warn('DemoSeeder dilewati di environment production.');
+
+            return;
+        }
+
         $cities = City::all();
 
-        $password = 'password123';
+        // Kredensial demo, bukan kredensial produksi. Bisa di-override via env.
+        $password = env('DEMO_SEED_PASSWORD', 'password123');
         $hashedPassword = Hash::make($password);
 
         $users = [

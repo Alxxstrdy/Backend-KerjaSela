@@ -18,9 +18,12 @@ class ProfileResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $isOwner = $request->user()?->id === $this->user_id;
+
         return [
             'headline' => $this->headline,
             'bio' => $this->bio,
+            'date_of_birth' => $this->when($isOwner, fn () => $this->date_of_birth?->toDateString()),
             'skills' => $this->skills ?? [],
             'rating' => [
                 'average' => (float) $this->rating_avg,
@@ -37,6 +40,7 @@ class ProfileResource extends JsonResource
             'city' => $this->whenLoaded('city', fn ($city) => [
                 'id' => $city->id,
                 'name' => $city->name,
+                'province' => $city->province,
             ]),
         ];
     }

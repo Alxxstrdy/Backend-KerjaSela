@@ -32,5 +32,10 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('api', function (Request $request): Limit {
             return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
         });
+
+        if (app()->environment('production')
+            && (env('PAYMENT_SIMULATION_ENABLED') || env('PAYMENT_SIMULATION'))) {
+            throw new \RuntimeException('Payment simulation must not be enabled in production.');
+        }
     }
 }

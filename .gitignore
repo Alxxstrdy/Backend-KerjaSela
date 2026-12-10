@@ -3,6 +3,8 @@
 .env
 .env.backup
 .env.production
+.env.*
+!.env.example
 .phpactor.json
 .phpunit.result.cache
 /.codex
@@ -10,6 +12,7 @@
 /.idea
 /.nova
 /.phpunit.cache
+/database/testing.sqlite
 /.vscode
 /.zed
 /auth.json

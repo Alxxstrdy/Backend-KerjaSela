@@ -4,12 +4,15 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\OrderStatus;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\RequestOrderRevisionRequest;
 use App\Http\Requests\Api\V1\SubmitOrderRequest;
 use App\Http\Resources\OrderResource;
 use App\Http\Resources\OrderSubmissionResource;
+use App\Http\Resources\PaymentResource;
 use App\Models\Order;
 use App\Services\OrderService;
 use App\Services\PaymentService;
+use App\Services\RefundService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -20,6 +23,7 @@ class OrderController extends Controller
     public function __construct(
         private readonly OrderService $orderService,
         private readonly PaymentService $paymentService,
+        private readonly RefundService $refundService,
     ) {}
 
     /**
@@ -34,7 +38,7 @@ class OrderController extends Controller
                 $sub->where('worker_id', $user->id)
                     ->orWhere('employer_id', $user->id);
             })
-            ->with(['job.category', 'job.city', 'worker', 'employer'])
+            ->with(['job.category', 'job.city', 'worker', 'employer', 'latestPayment'])
             ->latest();
 
         if ($request->filled('status')) {
@@ -56,7 +60,7 @@ class OrderController extends Controller
     {
         $this->authorize('view', $order);
 
-        $order->load(['job.category', 'job.city', 'worker', 'employer', 'submissions', 'statusHistories.actor']);
+        $order->load(['job.category', 'job.city', 'worker', 'employer', 'latestPayment', 'submissions', 'statusHistories.actor']);
 
         return response()->json([
             'data' => array_merge(
@@ -77,12 +81,54 @@ class OrderController extends Controller
 
         return response()->json([
             'message' => 'Pekerjaan dimulai.',
-            'data' => (new OrderResource($order->load(['job', 'worker', 'employer'])))->toArray($request),
+            'data' => (new OrderResource($order->load(['job', 'worker', 'employer', 'latestPayment'])))->toArray($request),
         ]);
     }
 
     /**
-     * Simulasi pembayaran oleh pemberi kerja.
+     * Pemberi kerja meminta revisi dengan catatan wajib.
+     *
+     * Status kembali ke in_progress melalui transisi Submitted -> InProgress
+     * yang sama dengan alur lama, tetapi memakai aksi dan endpoint eksplisit
+     * sehingga pekerja tidak pernah melihat tombol "Mulai kerjakan".
+     */
+    public function requestRevision(RequestOrderRevisionRequest $request, Order $order): JsonResponse
+    {
+        $this->authorize('requestRevision', $order);
+
+        $order = $this->orderService->transition(
+            $order,
+            OrderStatus::InProgress,
+            $request->user(),
+            $request->validated('note'),
+        );
+
+        return response()->json([
+            'message' => 'Permintaan revisi dikirim ke pekerja.',
+            'data' => (new OrderResource($order->load(['job', 'worker', 'employer', 'latestPayment', 'statusHistories.actor'])))->toArray($request),
+        ]);
+    }
+
+    /**
+     * Simulasi pembayaran oleh pemberi kerja (hanya non-production).
+     */
+    public function paySimulated(Request $request, Order $order): JsonResponse
+    {
+        abort_unless(config('payment.simulation_enabled'), 403, 'Simulation disabled.');
+        $this->authorize('pay', $order);
+
+        $this->paymentService->simulatePayment($order);
+
+        $order = $order->fresh()->load(['job', 'worker', 'employer', 'latestPayment']);
+
+        return response()->json([
+            'message' => 'Pembayaran disimulasikan (mode lokal).',
+            'data' => (new OrderResource($order))->toArray($request),
+        ]);
+    }
+
+    /**
+     * Pembayaran via Midtrans Snap.
      */
     public function pay(Request $request, Order $order): JsonResponse
     {
@@ -94,9 +140,13 @@ class OrderController extends Controller
             'Pembayaran langsung dinonaktifkan. Gunakan endpoint pembayaran Midtrans.',
         );
 
+        if (! config('payment.simulation_enabled')) {
+            abort(403, 'Pembayaran langsung dinonaktifkan. Gunakan endpoint pembayaran Midtrans.');
+        }
+
         $this->paymentService->simulatePayment($order);
 
-        $order = $order->fresh()->load(['job', 'worker', 'employer']);
+        $order = $order->fresh()->load(['job', 'worker', 'employer', 'latestPayment']);
 
         return response()->json([
             'message' => 'Pembayaran disimulasikan (mode lokal).',
@@ -126,7 +176,7 @@ class OrderController extends Controller
 
         return response()->json([
             'message' => 'Bukti hasil berhasil dikirim.',
-            'data' => (new OrderResource($order->load(['job', 'worker', 'employer', 'submissions', 'statusHistories'])))->toArray($request),
+            'data' => (new OrderResource($order->load(['job', 'worker', 'employer', 'latestPayment', 'submissions', 'statusHistories'])))->toArray($request),
             'submission' => (new OrderSubmissionResource($submission))->toArray($request),
         ], 201);
     }
@@ -154,7 +204,7 @@ class OrderController extends Controller
 
         return response()->json([
             'message' => 'Hasil kerja disetujui, task selesai.',
-            'data' => (new OrderResource($order->load(['job', 'worker', 'employer'])))->toArray($request),
+            'data' => (new OrderResource($order->load(['job', 'worker', 'employer', 'latestPayment'])))->toArray($request),
         ]);
     }
 
@@ -169,11 +219,19 @@ class OrderController extends Controller
             'reason' => ['nullable', 'string', 'max:255'],
         ])['reason'] ?? null;
 
-        $order = $this->orderService->transition($order, OrderStatus::Cancelled, $request->user(), $reason);
+        $result = $this->refundService->cancelBeforeWork($order, $request->user(), $reason);
+
+        $data = (new OrderResource(
+            $result['order']->load(['job', 'worker', 'employer', 'latestPayment']),
+        ))->toArray($request);
+
+        if ($result['payment'] !== null) {
+            $data['payment'] = (new PaymentResource($result['payment']))->toArray($request);
+        }
 
         return response()->json([
-            'message' => 'Order dibatalkan.',
-            'data' => (new OrderResource($order->load(['job', 'worker', 'employer'])))->toArray($request),
+            'message' => $result['message'],
+            'data' => $data,
         ]);
     }
 }

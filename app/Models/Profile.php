@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
     'user_id',
     'headline',
     'bio',
+    'date_of_birth',
     'city_id',
     'skills',
     'completed_jobs_count',
@@ -43,6 +44,7 @@ class Profile extends Model
     {
         return [
             'skills' => 'array',
+            'date_of_birth' => 'date',
             'completed_jobs_count' => 'integer',
             'rating_avg' => 'decimal:2',
             'rating_count' => 'integer',

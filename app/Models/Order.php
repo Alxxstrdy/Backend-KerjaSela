@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 #[Fillable([
     'job_id',
@@ -86,6 +87,12 @@ class Order extends Model
     public function payments(): HasMany
     {
         return $this->hasMany(Payment::class)->latest('id');
+    }
+
+    /** Transaksi terakhir, dipakai API untuk membaca snapshot fee yang sah. */
+    public function latestPayment(): HasOne
+    {
+        return $this->hasOne(Payment::class)->latest('id');
     }
 
     public function scopeForWorker(Builder $query, int $workerId): Builder

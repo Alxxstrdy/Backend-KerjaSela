@@ -6,12 +6,15 @@ use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\CityController;
 use App\Http\Controllers\Api\V1\HomeController;
 use App\Http\Controllers\Api\V1\JobController;
+use App\Http\Controllers\Api\V1\JobQuestionController;
+use App\Http\Controllers\Api\V1\MapController;
 use App\Http\Controllers\Api\V1\MidtransWebhookController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\OrderController;
 use App\Http\Controllers\Api\V1\OrderSubmissionController;
 use App\Http\Controllers\Api\V1\PaymentController;
 use App\Http\Controllers\Api\V1\ProfileController;
+use App\Http\Controllers\Api\V1\WalletController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
@@ -31,6 +34,8 @@ Route::prefix('v1')->group(function (): void {
     */
     Route::get('/jobs', [JobController::class, 'index']);
     Route::get('/jobs/{slug}', [JobController::class, 'show']);
+    Route::get('/jobs/{job}/questions', [JobQuestionController::class, 'index']);
+    Route::get('/map/jobs', [MapController::class, 'jobs']);
     Route::get('/profiles/{username}', [ProfileController::class, 'publicProfile']);
 
     /*
@@ -47,7 +52,7 @@ Route::prefix('v1')->group(function (): void {
     |--------------------------------------------------------------------------
     */
     Route::get('/order-submissions/{submission}/file', [OrderSubmissionController::class, 'file'])
-        ->middleware(['signed', 'throttle:api'])
+        ->middleware(['web', 'signed', 'throttle:api'])
         ->name('order-submissions.file');
 
     /*
@@ -71,6 +76,9 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/profile', [ProfileController::class, 'show']);
         Route::put('/profile', [ProfileController::class, 'update']);
         Route::put('/profile/password', [ProfileController::class, 'updatePassword']);
+
+        Route::post('/profile/avatar', [ProfileController::class, 'updateAvatar']);
+        Route::delete('/profile/avatar', [ProfileController::class, 'destroyAvatar']);
 
         /*
         |----------------------------------------------------------------------
@@ -96,12 +104,21 @@ Route::prefix('v1')->group(function (): void {
 
         /*
         |----------------------------------------------------------------------
+        | Tanya jawab task
+        |----------------------------------------------------------------------
+        */
+        Route::post('/jobs/{job}/questions', [JobQuestionController::class, 'store'])->middleware('throttle:20,1');
+        Route::post('/questions/{question}/answer', [JobQuestionController::class, 'answer'])->middleware('throttle:30,1');
+
+        /*
+        |----------------------------------------------------------------------
         | Order / Pembayaran / Bukti hasil
         |----------------------------------------------------------------------
         */
         Route::get('/orders', [OrderController::class, 'index']);
         Route::get('/orders/{order}', [OrderController::class, 'show']);
         Route::post('/orders/{order}/start', [OrderController::class, 'start']);
+        Route::post('/orders/{order}/request-revision', [OrderController::class, 'requestRevision']);
         Route::post('/orders/{order}/payment', [PaymentController::class, 'store']);
         Route::get('/orders/{order}/payment', [PaymentController::class, 'show']);
         Route::post('/orders/{order}/pay', [OrderController::class, 'pay']);
@@ -112,6 +129,13 @@ Route::prefix('v1')->group(function (): void {
 
         /*
         |----------------------------------------------------------------------
+        | Dompet (baca saja)
+        |----------------------------------------------------------------------
+        */
+        Route::get('/wallet', [WalletController::class, 'show']);
+
+        /*
+        |----------------------------------------------------------------------
         | Notifikasi
         |----------------------------------------------------------------------
         */
@@ -119,3 +143,9 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/notifications/{notification}/read', [NotificationController::class, 'read']);
     });
 });
+
+// SEC-01: Simulasi pembayaran hanya di non-production
+if (config('payment.simulation_enabled')) {
+    Route::post('orders/{order}/pay/simulate', [App\Http\Controllers\Api\V1\OrderController::class, 'paySimulated'])
+        ->middleware(['auth:sanctum', 'throttle:10,1']);
+}

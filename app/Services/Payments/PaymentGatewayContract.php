@@ -21,6 +21,14 @@ interface PaymentGatewayContract
     public function fetchStatus(Payment $payment): array;
 
     /**
+     * Ajukan refund penuh. Dipanggil di luar database transaction.
+     *
+     * @param  array{refund_key: string, amount: int, reason: string, target?: string}  $refund
+     * @return array<string, mixed> respons mentah gateway
+     */
+    public function refund(Payment $payment, array $refund): array;
+
+    /**
      * Verifikasi tanda tangan notifikasi yang dikirim gateway.
      *
      * @param  array<string, mixed>  $payload

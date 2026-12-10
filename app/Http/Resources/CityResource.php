@@ -23,6 +23,8 @@ class CityResource extends JsonResource
             'name' => $this->name,
             'province' => $this->province,
             'type' => $this->type,
+            'latitude' => $this->latitude !== null ? (float) $this->latitude : null,
+            'longitude' => $this->longitude !== null ? (float) $this->longitude : null,
         ];
     }
 }

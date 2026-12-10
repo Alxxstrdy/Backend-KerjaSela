@@ -3,6 +3,7 @@
 use App\Exceptions\InsufficientJobSpotException;
 use App\Exceptions\InvalidOrderTransitionException;
 use App\Exceptions\PaymentException;
+use App\Http\Middleware\LogProfileAvatarRequest;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -27,6 +28,10 @@ return Application::configure(basePath: dirname(__DIR__))
         // URL pada bukti hasil kerja memakai skema http sehingga tanda
         // tangannya tidak valid.
         $middleware->trustProxies(at: '*');
+
+        // Diagnostik sementara: memastikan POST avatar benar-benar sampai ke
+        // Laravel, lolos/melalui middleware auth, lalu melihat status akhirnya.
+        $middleware->append(LogProfileAvatarRequest::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

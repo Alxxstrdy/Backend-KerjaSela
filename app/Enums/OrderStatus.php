@@ -15,6 +15,9 @@ enum OrderStatus: string
      * Status berikutnya yang diizinkan. Transisi yang tidak ada di sini
      * akan ditolak oleh OrderService.
      *
+     * Paid → Cancelled hanya boleh terjadi setelah payment berstatus
+     * `refunded`; gate tersebut ada di OrderService, bukan di enum.
+     *
      * @return array<int, self>
      */
     public function allowedTransitions(): array
@@ -22,7 +25,7 @@ enum OrderStatus: string
         return match ($this) {
             self::Created => [self::Paid, self::Cancelled],
             self::Paid => [self::InProgress, self::Cancelled],
-            self::InProgress => [self::Submitted, self::Cancelled],
+            self::InProgress => [self::Submitted],
             self::Submitted => [self::Completed, self::InProgress],
             self::Completed => [],
             self::Cancelled => [],

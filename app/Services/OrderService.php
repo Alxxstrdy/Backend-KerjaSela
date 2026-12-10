@@ -4,23 +4,30 @@ namespace App\Services;
 
 use App\Enums\JobApplicationStatus;
 use App\Enums\OrderStatus;
+use App\Enums\PaymentGateway;
+use App\Enums\PaymentStatus;
 use App\Exceptions\InsufficientJobSpotException;
 use App\Exceptions\InvalidOrderTransitionException;
+use App\Exceptions\PaymentException;
 use App\Models\JobApplication;
 use App\Models\JobPost;
 use App\Models\Notification;
 use App\Models\Order;
 use App\Models\OrderStatusHistory;
 use App\Models\OrderSubmission;
+use App\Models\Payment;
 use App\Models\User;
+use App\Services\Payments\RefundProof;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use App\Services\WalletService;
 
 class OrderService
 {
-    public function __construct(protected WalletService $walletService)
-    {
+    public function __construct(
+        protected WalletService $walletService,
+        protected FeeService $feeService,
+    ) {
     }
 
     /**
@@ -35,15 +42,21 @@ class OrderService
                 throw new InsufficientJobSpotException;
             }
 
-            $price = $agreedPrice ?? $application->offered_price ?? $job->budget_min;
+            $price = (int) ($agreedPrice ?? $application->offered_price ?? $job->budget_min);
+
+            try {
+                $breakdown = $this->feeService->breakdownFor($price);
+            } catch (\InvalidArgumentException $e) {
+                throw new PaymentException($e->getMessage(), 422);
+            }
 
             $order = Order::create([
                 'job_id' => $job->id,
                 'application_id' => $application->id,
                 'worker_id' => $application->worker_id,
                 'employer_id' => $job->employer_id,
-                'agreed_price' => $price,
-                'platform_fee' => (int) round($price * 0.05),
+                'agreed_price' => $breakdown['job_price'],
+                'platform_fee' => $breakdown['platform_fee'],
                 'status' => OrderStatus::Created,
                 'due_at' => $job->deadline_at,
             ]);
@@ -81,8 +94,34 @@ class OrderService
     public function transition(Order $order, OrderStatus $target, User $actor, ?string $note = null): Order
     {
         return DB::transaction(function () use ($order, $target, $actor, $note): Order {
+            // Urutan kunci: payment lalu order untuk pembatalan, sama seperti
+            // webhook saat akan menandai payment lunas/refund. Ini mencegah
+            // cancel dan webhook saling mengunci atau lolos satu sama lain.
+            $lockedPayments = [];
+
+            if ($target === OrderStatus::Cancelled) {
+                $lockedPayments = Payment::query()
+                    ->where('order_id', $order->id)
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get()
+                    ->all();
+            }
+
             $locked = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
             $current = $locked->status;
+
+            if ($target === OrderStatus::Cancelled) {
+                $this->ensureCancellable($locked, $lockedPayments);
+            }
+
+            if ($target === OrderStatus::InProgress && $this->hasBlockedRefund($locked)) {
+                throw new PaymentException(
+                    'Refund sedang diproses atau sudah dikonfirmasi. Pekerjaan tidak boleh dimulai.',
+                    409,
+                    ['order_status' => $current->value],
+                );
+            }
 
             if (! $current->canTransitionTo($target)) {
                 throw new InvalidOrderTransitionException($current, $target);
@@ -117,13 +156,27 @@ class OrderService
                 $locked->loadMissing('job');
                 try {
                     if (! $this->walletService->hasOrderCredit($locked->id)) {
-                        $amountToWorker = max(0, (int) $locked->agreed_price - (int) $locked->platform_fee);
+                        // Tasker menerima 100% harga pekerjaan. Fee Rp2.000
+                        // sudah dibebankan ke Client dan tidak pernah masuk
+                        // ke wallet Tasker.
+                        $amountToWorker = $this->feeService->taskerEntitlementForOrder($locked);
+
+                        if ($amountToWorker <= 0) {
+                            throw new PaymentException('Hak Tasker tidak valid untuk order ini.', 422);
+                        }
+
                         $this->walletService->creditForOrder(
                             $locked->worker_id,
                             $locked->id,
                             $amountToWorker,
                             'Pendapatan dari order #'.$locked->id.' - '.$locked->job->title,
-                            ['order_id' => $locked->id, 'agreed_price' => $locked->agreed_price, 'platform_fee' => $locked->platform_fee],
+                            [
+                                'order_id' => $locked->id,
+                                'job_price' => (int) $locked->agreed_price,
+                                'platform_fee' => (int) $locked->platform_fee,
+                                'tasker_entitlement' => $amountToWorker,
+                                'platform_fee_payer' => 'client',
+                            ],
                         );
                         $this->notify(
                             $locked->worker_id,
@@ -134,11 +187,12 @@ class OrderService
                         );
                     }
                 } catch (\Throwable $e) {
-                    // Jangan gagalkan approve jika kredit dompet gagal; log bisa ditambah nanti
+                    report($e);
+                    throw $e;
                 }
             }
 
-            $this->notifyCounterparty($locked, $target, $actor);
+            $this->notifyCounterparty($locked, $target, $actor, $note);
 
             return $locked->fresh();
         });
@@ -165,42 +219,252 @@ class OrderService
     }
 
     /**
+     * Preflight lengkap sebelum RefundService memanggil gateway.
+     *
+     * Mengembalikan payment yang akan direfund, atau null untuk pembatalan
+     * unpaid. Method ini memeriksa SEMUA payment order, bukan hanya kandidat,
+     * supaya kondisi tidak konsisten tidak baru terdeteksi setelah efek
+     * samping eksternal terjadi.
+     *
+     * @param  array<int, Payment>  $payments
+     */
+    public function preflightCancellation(Order $order, User $actor, array $payments): ?Payment
+    {
+        if ((int) $actor->id !== (int) $order->employer_id) {
+            throw new PaymentException('Hanya Client pemilik order yang berhak membatalkan.', 403);
+        }
+
+        $this->assertPreWorkState($order);
+
+        $groups = $this->groupPayments($payments);
+
+        if ($order->status === OrderStatus::Created) {
+            if ($groups['paid'] !== [] || $groups['refund_pending'] !== [] || $groups['pending'] !== []) {
+                throw new PaymentException(
+                    'Order belum lunas tetapi masih memiliki pembayaran aktif. Selesaikan atau refundkan transaksi terlebih dahulu.',
+                    409,
+                    ['order_status' => $order->status->value],
+                );
+            }
+
+            return null;
+        }
+
+        if ($groups['pending'] !== []) {
+            throw new PaymentException(
+                'Masih ada pembayaran yang menunggu konfirmasi. Refund tidak dapat diproses.',
+                409,
+                ['payment_status' => PaymentStatus::Pending->value],
+            );
+        }
+
+        $activeCount = count($groups['paid']) + count($groups['refund_pending']);
+
+        if ($activeCount === 0) {
+            throw new PaymentException(
+                'Tidak ada payment yang eligible untuk refund pada order lunas ini.',
+                409,
+                ['order_status' => $order->status->value],
+            );
+        }
+
+        if ($activeCount > 1 || $groups['refunded'] !== []) {
+            throw new PaymentException(
+                'Order memiliki beberapa payment aktif/terrefund. Refund eksternal tidak dapat dikonfirmasi secara lokal dengan aman.',
+                409,
+                ['active_payments' => $activeCount],
+            );
+        }
+
+        /** @var Payment $target */
+        $target = $groups['paid'][0] ?? $groups['refund_pending'][0];
+        $this->assertPaymentEligibleForRefund($target);
+
+        return $target;
+    }
+
+    /**
+     * Gate untuk transisi Paid → Cancelled setelah refund terverifikasi.
+     * Tidak memeriksa actor karena policy/controller sudah melakukannya dan
+     * RefundService sudah menyimpan actor pada klaim.
+     *
+     * @param  array<int, Payment>  $payments
+     */
+    private function ensureCancellable(Order $order, array $payments): void
+    {
+        $this->assertPreWorkState($order);
+
+        $hasRefunded = false;
+
+        foreach ($payments as $payment) {
+            if ($order->status === OrderStatus::Paid) {
+                // Paid hanya boleh dibatalkan setelah refund terverifikasi.
+                if ($payment->status === PaymentStatus::Paid) {
+                    throw new PaymentException(
+                        'Refund belum dikonfirmasi. Order lunas tidak boleh dibatalkan.',
+                        409,
+                        ['payment_status' => $payment->status->value],
+                    );
+                }
+
+                if ($payment->status === PaymentStatus::RefundPending) {
+                    throw new PaymentException(
+                        'Refund masih diproses. Status order belum diubah sampai gateway mengonfirmasi.',
+                        409,
+                        ['payment_status' => $payment->status->value],
+                    );
+                }
+
+                $hasRefunded = $hasRefunded || $payment->status === PaymentStatus::Refunded;
+                continue;
+            }
+
+            // Order created: tidak boleh ada transaksi aktif/lunas yang
+            // menunggu keputusan refund.
+            if (in_array($payment->status, [PaymentStatus::Pending, PaymentStatus::Paid, PaymentStatus::RefundPending], true)) {
+                throw new PaymentException(
+                    'Pembayaran masih aktif. Selesaikan atau refundkan transaksi terlebih dahulu.',
+                    409,
+                    ['payment_status' => $payment->status->value],
+                );
+            }
+        }
+
+        if ($order->status === OrderStatus::Paid && ! $hasRefunded) {
+            throw new PaymentException(
+                'Tidak ada bukti refund terverifikasi untuk order lunas ini.',
+                409,
+                ['order_status' => $order->status->value],
+            );
+        }
+    }
+
+    private function assertPreWorkState(Order $order): void
+    {
+        if ($order->started_at !== null) {
+            throw new PaymentException(
+                'Tasker sudah mulai bekerja. Pembatalan dengan refund penuh tidak tersedia.',
+                409,
+                ['order_status' => $order->status->value],
+            );
+        }
+
+        if (! in_array($order->status, [OrderStatus::Created, OrderStatus::Paid], true)) {
+            throw new PaymentException(
+                'Order tidak lagi berada sebelum tahap pengerjaan.',
+                409,
+                ['order_status' => $order->status->value],
+            );
+        }
+    }
+
+    private function assertPaymentEligibleForRefund(Payment $payment): void
+    {
+        if ($payment->gateway !== PaymentGateway::Midtrans) {
+            throw new PaymentException('Payment ini tidak diproses oleh gateway yang mendukung refund otomatis.', 409, [
+                'gateway' => $payment->gateway->value,
+            ]);
+        }
+
+        if ((int) $payment->amount <= 0) {
+            throw new PaymentException('Nominal pembayaran tidak valid untuk refund.', 422);
+        }
+
+        $refund = RefundProof::snapshot($payment);
+
+        if (($refund['status'] ?? null) === 'confirmed' && $payment->status !== PaymentStatus::Refunded) {
+            throw new PaymentException(
+                'Refund sudah dikonfirmasi. Tidak ada permintaan baru yang dibuat.',
+                409,
+            );
+        }
+
+        if (RefundProof::hasStoredKey($payment) && RefundProof::snapshotKey($payment) === '') {
+            throw new PaymentException('Snapshot refund memiliki refund_key kosong.', 422);
+        }
+
+        if (isset($refund['amount']) && ! RefundProof::moneyEquals($refund['amount'], (int) $payment->amount)) {
+            throw new PaymentException('Snapshot refund tidak sesuai dengan total pembayaran.', 409);
+        }
+    }
+
+    /**
+     * @param  array<int, Payment>  $payments
+     * @return array{paid: array<int, Payment>, refund_pending: array<int, Payment>, pending: array<int, Payment>, refunded: array<int, Payment>, other: array<int, Payment>}
+     */
+    private function groupPayments(array $payments): array
+    {
+        $groups = [
+            'paid' => [],
+            'refund_pending' => [],
+            'pending' => [],
+            'refunded' => [],
+            'other' => [],
+        ];
+
+        foreach ($payments as $payment) {
+            $bucket = match ($payment->status) {
+                PaymentStatus::Paid => 'paid',
+                PaymentStatus::RefundPending => 'refund_pending',
+                PaymentStatus::Pending => 'pending',
+                PaymentStatus::Refunded => 'refunded',
+                default => 'other',
+            };
+
+            $groups[$bucket][] = $payment;
+        }
+
+        return $groups;
+    }
+
+    private function hasBlockedRefund(Order $order): bool
+    {
+        return $order->payments()
+            ->whereIn('status', [PaymentStatus::RefundPending, PaymentStatus::Refunded])
+            ->exists();
+    }
+
+    /**
      * @return array<int, string>
      */
     public function allowedActions(Order $order, User $user): array
     {
         $actions = [];
+        $refundBlocked = $this->hasBlockedRefund($order);
 
         if ($order->worker_id === $user->id) {
-            if ($order->status->canTransitionTo(OrderStatus::InProgress)) {
+            if ($order->status === OrderStatus::Paid && ! $refundBlocked) {
                 $actions[] = 'start';
             }
 
-            if ($order->status->canTransitionTo(OrderStatus::Submitted)) {
+            if ($order->status === OrderStatus::InProgress) {
                 $actions[] = 'submit';
             }
         }
 
         if ($order->employer_id === $user->id) {
-            if ($order->status->canTransitionTo(OrderStatus::Paid)) {
+            if ($order->status->canTransitionTo(OrderStatus::Paid) && ! $refundBlocked) {
                 $actions[] = 'pay';
             }
 
-            if ($order->status->canTransitionTo(OrderStatus::Completed)) {
+            if ($order->status === OrderStatus::Submitted) {
                 $actions[] = 'approve';
+                $actions[] = 'request_revision';
+            }
+
+            // Tetap tersedia saat refund_pending agar Client bisa retry.
+            if ($order->status->canTransitionTo(OrderStatus::Cancelled) && $order->started_at === null) {
+                $actions[] = 'cancel';
             }
         }
 
-        if ($order->status->canTransitionTo(OrderStatus::Cancelled)) {
-            $actions[] = 'cancel';
-        }
-
-        return $actions;
+        return array_values(array_unique($actions));
     }
 
-    private function notifyCounterparty(Order $order, OrderStatus $to, User $actor): void
+    private function notifyCounterparty(Order $order, OrderStatus $to, User $actor, ?string $note = null): void
     {
         $recipientId = $order->worker_id === $actor->id ? $order->employer_id : $order->worker_id;
+        $isRevision = $to === OrderStatus::InProgress && $note !== null;
 
         match ($to) {
             OrderStatus::Paid => $this->notify(
@@ -213,9 +477,15 @@ class OrderService
             OrderStatus::InProgress => $this->notify(
                 $recipientId,
                 'order',
-                'Pekerjaan dimulai',
-                'Pekerja sudah mulai mengerjakan task "'.$order->job->title.'".',
-                ['order_id' => $order->id],
+                $isRevision ? 'Ada revisi dari pemberi kerja' : 'Pekerjaan dimulai',
+                $isRevision
+                    ? 'Pemberi kerja meminta revisi untuk task "'.$order->job->title.'". Catatan: '.\Illuminate\Support\Str::limit($note, 180).' Lihat detail order untuk catatan lengkap.'
+                    : 'Pekerja sudah mulai mengerjakan task "'.$order->job->title.'".',
+                [
+                    'order_id' => $order->id,
+                    'type' => $isRevision ? 'revision_requested' : 'order_started',
+                    'note' => $isRevision ? $note : null,
+                ],
             ),
             OrderStatus::Submitted => $this->notify(
                 $recipientId,

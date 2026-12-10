@@ -16,6 +16,7 @@ class DatabaseSeeder extends Seeder
     {
         $this->call([
             CitySeeder::class,
+            CityCoordinatesSeeder::class,
             CategorySeeder::class,
             DemoSeeder::class,
         ]);

@@ -23,7 +23,7 @@ class StoreApplicationRequest extends FormRequest
     {
         return [
             'message' => ['nullable', 'string', 'max:2000'],
-            'offered_price' => ['nullable', 'integer', 'min:0'],
+            'offered_price' => ['nullable', 'integer', 'min:1'],
         ];
     }
 }

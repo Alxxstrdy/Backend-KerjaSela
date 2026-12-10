@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use App\Models\JobApplication;
 use App\Models\JobPost;
+use App\Models\Order;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -29,8 +30,11 @@ class JobApplicationResource extends JsonResource
             'status_label' => $this->status->label(),
             'applied_at' => $this->applied_at?->toIso8601String(),
             'responded_at' => $this->responded_at?->toIso8601String(),
-            'worker' => $this->whenLoaded('worker', fn (User $worker) => new UserResource($worker)),
+            // Daftar pelamar dibaca pemberi kerja; kontak penuh baru tersedia
+            // di order setelah lamaran diterima.
+            'worker' => $this->whenLoaded('worker', fn (User $worker) => new PublicUserResource($worker)),
             'job' => $this->whenLoaded('job', fn (JobPost $job) => new JobPostResource($job)),
+            'order' => $this->whenLoaded('order', fn (Order $order) => new OrderResource($order)),
         ];
     }
 }

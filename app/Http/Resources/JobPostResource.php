@@ -5,6 +5,7 @@ namespace App\Http\Resources;
 use App\Models\Category;
 use App\Models\City;
 use App\Models\JobPost;
+use App\Models\Order;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -43,13 +44,17 @@ class JobPostResource extends JsonResource
             ],
             'requirements' => $this->requirements ?? [],
             'address' => $this->address,
+            'latitude' => $this->latitude !== null ? (float) $this->latitude : null,
+            'longitude' => $this->longitude !== null ? (float) $this->longitude : null,
             'deadline_at' => $this->deadline_at?->toIso8601String(),
             'published_at' => $this->published_at?->toIso8601String(),
             'views_count' => (int) $this->views_count,
             'category' => $this->whenLoaded('category', fn (Category $category) => new CategoryResource($category)),
             'city' => $this->whenLoaded('city', fn (City $city) => new CityResource($city)),
-            'employer' => $this->whenLoaded('employer', fn (User $employer) => new UserResource($employer)),
+            // Pemilik task ditampilkan secara publik; email/telepon tidak ikut.
+            'employer' => $this->whenLoaded('employer', fn (User $employer) => new PublicUserResource($employer)),
             'applications_count' => $this->whenCounted('applications'),
+            'latest_order' => $this->whenLoaded('latestOrder', fn (Order $order) => new OrderResource($order)),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
         ];

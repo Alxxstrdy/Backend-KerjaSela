@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-#[Fillable(['name', 'province', 'type'])]
+#[Fillable(['name', 'province', 'type', 'latitude', 'longitude'])]
 class City extends Model
 {
     /** @use HasFactory<CityFactory> */
